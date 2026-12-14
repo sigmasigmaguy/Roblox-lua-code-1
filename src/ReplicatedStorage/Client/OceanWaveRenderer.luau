@@ -21,6 +21,18 @@
 
 local AssetService = game:GetService("AssetService")
 local RunService = game:GetService("RunService")
+-- Local wind (per-planet wind map): drives the sea state, so calm air means still water
+local Wind: any = nil
+do
+	local okW, mod = pcall(function()
+		return require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("PlanetWind"))
+	end)
+	if okW then
+		Wind = mod
+	else
+		warn("[OceanWaveRenderer] PlanetWind unavailable: " .. tostring(mod))
+	end
+end
 
 local M = {}
 
@@ -119,6 +131,8 @@ local depthCache: { [number]: number } = {}
 local depthCount = 0
 local tideNow = 0
 local windNow = 0
+local seaHs = 0 -- significant wave height of the wind sea + swell (studs)
+local openSm = 1 -- 0 = small enclosed lake, 1 = open sea (smoothed): tide and swell scale with it
 local savedWaterT: number? = nil
 local savedWave: number? = nil
 local hidden = true
@@ -524,10 +538,16 @@ local function windAngle(body: any, t: number): number
 	return (body.Seed or 0) % 6.283 + math.noise(t / 600 + seed, 4.2, seed) * 1.2
 end
 
-local function buildWaves(body: any, U_ms: number, ang: number)
+local function buildWaves(body: any, U_ms: number, ang: number, fetch: number?, openK: number?, tNow: number?)
 	local g = gravityVisual(body)
-	local U = U_ms / STUD_M
-	local wp = 0.877 * g / U
+	local U = max(U_ms, 0.3) / STUD_M
+	-- fetch-limited sea (JONSWAP): over a short stretch of open water the waves have no room to grow,
+	-- so they stay small and short; fully developed (Pierson-Moskowitz) only far out at sea
+	local X = g * max(fetch or 1e6, 1) / (U * U)
+	local wp = max(0.877 * g / U, 22 * g / U * X ^ -0.33)
+	-- below ~1 m/s (Earth-equivalent) water stays glassy
+	local calmK = smoothstep(0.8, 2.2, U_ms)
+	local hsTarget = min(0.0016 * sqrt(X), 0.21) * U * U / g * calmK
 	local alpha = 0.0081
 	local rng = Random.new(floor((body.Seed or 1) * 1000))
 	-- the spectrum's high-frequency tail matters: each band has about the same slope (k A), so the
@@ -556,8 +576,55 @@ local function buildWaves(body: any, U_ms: number, ang: number)
 			QAz = 0,
 			Ph = rng:NextNumber(0, 2 * PI),
 			Lambda = 2 * PI / k,
+			Id = i,
 		}
 		totalA += A * k
+	end
+	-- scale the spectrum to the fetch-limited height; drop waves too small to see (a calm lake has none)
+	do
+		local s2 = 0
+		for _, wv in ipairs(list) do
+			s2 += wv.A * wv.A
+		end
+		local hsSpec = 4 * sqrt(s2 * 0.5)
+		local f = if hsSpec > 1e-6 then hsTarget / hsSpec else 0
+		local kept = {}
+		totalA = 0
+		for _, wv in ipairs(list) do
+			wv.A *= f
+			if wv.A > 0.002 then
+				kept[#kept + 1] = wv
+				totalA += wv.A * wv.K
+			end
+		end
+		list = kept
+	end
+	-- swell from distant storms: open sea only (a lake has no room for it). Two long, low trains.
+	local oK = openK or 1
+	if oK > 0.05 and Wind then
+		local Us = max(Wind.MeanWaveWind(body), 0.5) / STUD_M
+		local hsS = 0.5 * 0.21 * Us * Us / g * oK
+		for s = 1, 2 do
+			local w = 0.877 * g / (Us * 1.25) * (if s == 1 then 1 else 1.18)
+			local k = w * w / g
+			local dirA = ang + 0.55 + (s - 1) * 0.3
+			local A = hsS / 4
+			if A > 0.002 then
+				list[#list + 1] = {
+					Id = 100 + s,
+					Kx = cos(dirA) * k,
+					Kz = sin(dirA) * k,
+					K = k,
+					W = w,
+					A = A,
+					QAx = 0,
+					QAz = 0,
+					Ph = rng:NextNumber(0, 2 * PI),
+					Lambda = 2 * PI / k,
+				}
+				totalA += A * k
+			end
+		end
 	end
 	-- Gerstner steepness: crests sharpen but never loop (sum of Q_i k_i A_i < 1)
 	-- the voxel water under the sheet limits how deep a trough may go: very high seas (low gravity,
@@ -585,7 +652,30 @@ local function buildWaves(body: any, U_ms: number, ang: number)
 	table.sort(list, function(a, b)
 		return a.Lambda > b.Lambda
 	end)
+	-- keep the sea continuous under the camera: carry each wave's phase at the grid centre over
+	if tNow and lastCx < 1e8 then
+		local old = {}
+		for _, ow in ipairs(waves) do
+			if ow.Id then
+				old[ow.Id] = ow
+			end
+		end
+		for _, nw in ipairs(list) do
+			local ow = old[nw.Id]
+			if ow then
+				local aOld = ow.Kx * lastCx + ow.Kz * lastCz - ow.W * tNow + ow.Ph
+				nw.Ph = aOld - (nw.Kx * lastCx + nw.Kz * lastCz - nw.W * tNow)
+			end
+		end
+	end
 	waves = list
+	do
+		local s2 = 0
+		for _, wv in ipairs(list) do
+			s2 += wv.A * wv.A
+		end
+		seaHs = 4 * sqrt(s2 * 0.5)
+	end
 	local sa = 0
 	for _, wv in ipairs(list) do
 		sa += wv.A
@@ -811,7 +901,57 @@ function M.SampleHeight(worldPos: Vector3): (number?, number?)
 		h += w.A * f * sin(w.Kx * px + w.Kz * pz - w.W * curT + w.Ph)
 	end
 	local lift = swashLift(wdS, curShorePh, curRun)
+	h += downwashDimple(px, pz)
 	return 0.35 + max(tideNow + h + lift, TROUGH_FLOOR), wdS
+end
+
+-- Downwash: a hovering ship's jet blast on the water (set by ShipDownwash every frame). It presses
+-- a shallow dimple under the ship, sends fast ripples racing outward and whips up a ring of
+-- spray-white water. strength 0..1, radius = the core radius of the blast (studs).
+local dwWorld: Vector3? = nil
+local dwStrength, dwRadius, dwStamp = 0, 20, -1
+local dwOn = false
+local dwPx, dwPz, dwS, dwR0, dwR2, dwRmax = 0, 0, 0, 1, 0, 1
+local DW_K1, DW_W1 = 2 * math.pi / 5.5, 2 * math.pi * 1.7 -- ~1.5 m ripples racing outward
+local DW_K2, DW_W2 = 2 * math.pi / 2.2, 2 * math.pi * 2.6 -- short chop (shading only)
+function M.SetDownwash(worldPos: Vector3?, strength: number?, radius: number?)
+	dwWorld = worldPos
+	dwStrength = strength or 0
+	dwRadius = math.max(radius or 20, 4)
+	dwStamp = os.clock()
+end
+-- plane coordinates of the blast for this frame (the same plane the sheet's vertices live on)
+local function updateDownwash(C: Vector3, cf: CFrame, R: number, A: Vector3)
+	dwOn = false
+	local w = dwWorld
+	if not w or dwStrength < 0.01 or os.clock() - dwStamp > 0.5 then
+		return
+	end
+	local rel = w - C
+	if rel.Magnitude < 1 then
+		return
+	end
+	local dl = cf:VectorToObjectSpace(rel.Unit)
+	local dA = dl:Dot(A)
+	if dA < 0.5 then
+		return
+	end
+	dwPx = R * dl:Dot(anchorA1) / dA
+	dwPz = R * dl:Dot(anchorA2) / dA
+	dwS = math.clamp(dwStrength, 0, 1)
+	dwR0 = dwRadius
+	dwRmax = dwR0 * 3.4
+	dwR2 = dwRmax * dwRmax
+	dwOn = true
+end
+-- height change (studs) the blast makes at plane point (px, pz): the dimple only
+local function downwashDimple(px: number, pz: number): number
+	if not dwOn then
+		return 0
+	end
+	local ex, ez = px - dwPx, pz - dwPz
+	local u2 = (ex * ex + ez * ez) / (dwR0 * dwR0)
+	return -dwS * 0.55 * math.exp(-2.2 * u2)
 end
 
 -- Spray: a burst of droplets at a world position (strength ~0..1)
@@ -942,6 +1082,272 @@ local function setUnderwater(on: boolean, depth: number, body: any?)
 	end
 end
 
+------------------------------------------------------------------------------------------------
+-- Sea state from the local wind
+------------------------------------------------------------------------------------------------
+-- Waves come only from wind (plus swell on the open sea): the wind at the camera (PlanetWind: the
+-- planet's own climate, weather, day/night and terrain shelter) and the fetch, the stretch of open
+-- water upwind. A lake in calm air is a mirror; a breeze ripples it; a gale over a big lake raises
+-- short choppy waves, but only the open sea gets long swell and the moons' tide.
+local seaU = -1 -- smoothed wave wind (m/s, Earth-equivalent)
+local seaDir: Vector3? = nil -- smoothed wind direction, body-local unit tangent
+local windReal = 0
+local fetchNow, openNow = 1e6, 1
+local fetchSm = 1e6
+local lastWindT = -1e9
+local lastSeaT: number? = nil
+local targetU, targetDir = 0, Vector3.zero
+local builtU, builtAng, builtFetch, builtOpen, builtT = -1, 0, -1, -1, -1e9
+local builtBodyId: string? = nil
+local buildCount = 0
+local rippleSA: Instance? = nil
+local rippleAvail = nil :: boolean?
+local FETCH_MAX = 12000 -- studs; beyond this the sea is fully developed anyway
+local OPEN_REACH = 5000 -- a water body reaching this far in some directions is open sea
+local SCAN_BUDGET = 28 -- surface samples per frame for the shoreline scan
+local scan: any = nil
+local scanDoneT = -1e9
+local scanPos = Vector3.new(1e9, 0, 0)
+local scanBodyId: string? = nil
+
+local function isWaterDir(body: any, d: Vector3): boolean
+	local ok, _, _, oc = pcall(PM.SampleSurface, body, d, false)
+	return ok and oc == true
+end
+
+local function tangentAt(d: Vector3): (Vector3, Vector3)
+	local ref = if math.abs(d.Y) < 0.9 then Vector3.yAxis else Vector3.xAxis
+	local t1 = ref:Cross(d).Unit
+	return t1, d:Cross(t1)
+end
+
+-- Incremental scan: find the nearest water to the camera, then march rays over the water: one
+-- upwind (the fetch) and eight around (how enclosed the water body is)
+local function stepScan(body: any)
+	local sc = scan
+	if not sc then
+		return
+	end
+	local R = body.Radius
+	local n = 0
+	if not sc.Origin then
+		if isWaterDir(body, sc.D0) then
+			sc.Origin = sc.D0
+		else
+			local t1, t2 = tangentAt(sc.D0)
+			for _, rr in ipairs({ 30, 80, 160, 320, 600 }) do
+				for q = 0, 11 do
+					local a = q / 12 * 2 * PI
+					local d = (sc.D0 + (t1 * cos(a) + t2 * sin(a)) * (rr / R)).Unit
+					if isWaterDir(body, d) then
+						sc.Origin = d
+						break
+					end
+				end
+				if sc.Origin then
+					break
+				end
+			end
+			if not sc.Origin then
+				sc.Done = true
+				sc.NoWater = true
+				return
+			end
+		end
+		local o = sc.Origin :: Vector3
+		local t1, t2 = tangentAt(o)
+		sc.T1, sc.T2 = t1, t2
+		local up = sc.Up :: Vector3
+		local upT = up - o * up:Dot(o)
+		sc.UpT = if upT.Magnitude > 1e-4 then upT.Unit else t1
+		sc.Ray, sc.S = 0, 20
+		n += 6
+	end
+	while n < SCAN_BUDGET and not sc.Done do
+		local ray = sc.Ray
+		local dirT: Vector3
+		if ray == 0 then
+			dirT = sc.UpT
+		else
+			local a = (ray - 1) / 8 * 2 * PI
+			dirT = sc.T1 * cos(a) + sc.T2 * sin(a)
+		end
+		local cap = if ray == 0 then FETCH_MAX else OPEN_REACH
+		local s = sc.S
+		local aa = s / R
+		local d = (sc.Origin * cos(aa) + dirT * sin(aa)).Unit
+		n += 1
+		local wet = isWaterDir(body, d)
+		if not wet or s >= cap then
+			sc.Dists[ray] = if wet then cap else s / 1.2
+			sc.Ray = ray + 1
+			sc.S = 20
+			if sc.Ray > 8 then
+				sc.Done = true
+			end
+		else
+			sc.S = min(s * 1.2, cap)
+		end
+	end
+end
+
+-- calm water keeps the same glossy surface (sun glitter, sky sheen) but with no ripple normal map:
+-- a flat mirror (template CalmSurface under this module)
+local calmSA: Instance? = nil
+local glossOn = false
+local function setRipples(on: boolean)
+	if rippleAvail == nil then
+		rippleSA = sheet and sheet:FindFirstChild("Ripples")
+		rippleAvail = rippleSA ~= nil
+		local tplC = script:FindFirstChild("CalmSurface")
+		if rippleAvail and tplC then
+			local okC, cl = pcall(function()
+				return tplC:Clone()
+			end)
+			if okC and cl then
+				cl.Name = "CalmGloss"
+				calmSA = cl
+			end
+		end
+		glossOn = rippleOn
+	end
+	if not rippleAvail or on == rippleOn then
+		return
+	end
+	rippleOn = on
+	if on then
+		if calmSA then
+			calmSA.Parent = nil
+		end;
+		(rippleSA :: Instance).Parent = sheet
+		glossOn = true
+	else
+		(rippleSA :: Instance).Parent = nil
+		if calmSA then
+			calmSA.Parent = sheet
+		end
+		glossOn = calmSA ~= nil
+	end
+	if sheet then
+		sheet:SetAttribute("Ripples", on)
+	end
+end
+
+-- Returns the wave wind (m/s) and its angle on the anchor plane; rebuilds the wave set when the
+-- sea state has changed enough
+local function updateSeaState(body: any, cf: CFrame, dlCam: Vector3, camPos: Vector3, now: number): (number, number)
+	if not Wind then
+		-- fallback: the old fixed breeze
+		local U = windSpeedMS(body, now)
+		local ang = windAngle(body, now)
+		local key = body.Id .. ":" .. floor(U * 4) .. ":" .. floor(ang * 20)
+		if key ~= waveKey then
+			waveKey = key
+			buildWaves(body, U, ang)
+		end
+		return U, ang
+	end
+	local dt = if lastSeaT then clamp(now - lastSeaT, 0, 1) else 0
+	lastSeaT = now
+	local newBody = body.Id ~= builtBodyId
+	-- wind sample (2 Hz): steady wind, no gusts (waves integrate over gusts)
+	if now - lastWindT > 0.5 or newBody then
+		lastWindT = now
+		local upW = cf:VectorToWorldSpace(dlCam)
+		local sunUp = upW:Dot(Lighting:GetSunDirection())
+		local ok, wl, sp = pcall(Wind.WindAt, body, dlCam, now, { PM = PM, SunUp = sunUp, NoGust = true })
+		if ok then
+			windReal = sp
+			targetU = Wind.WaveWind(body, sp)
+			if sp > 1e-3 then
+				targetDir = wl.Unit
+			end
+		end
+		-- QA / testing: ClientOcean attribute DbgWind (m/s) forces the wave wind
+		local dbg = folder and folder:GetAttribute("DbgWind")
+		if typeof(dbg) == "number" then
+			targetU, windReal = dbg, dbg
+			if targetDir.Magnitude < 0.5 then
+				targetDir = tangentAt(dlCam)
+			end
+		end
+	end
+	if seaU < 0 or newBody then
+		seaU = targetU
+		seaDir = if targetDir.Magnitude > 0.5 then targetDir else nil
+	end
+	-- the sea follows the wind with a lag (seconds)
+	seaU += (targetU - seaU) * (1 - exp(-dt / 8))
+	if targetDir.Magnitude > 0.5 then
+		local sd = seaDir or targetDir
+		sd = sd:Lerp(targetDir, 1 - exp(-dt / 10))
+		sd -= dlCam * sd:Dot(dlCam)
+		seaDir = if sd.Magnitude > 1e-4 then sd.Unit else targetDir
+	end
+	-- shoreline scan (fetch upwind + how enclosed the water is), every 3 s or after moving
+	if not scan and (now - scanDoneT > 3 or (camPos - scanPos).Magnitude > 120 or body.Id ~= scanBodyId) then
+		local upwind = if seaDir then -(seaDir :: Vector3) else -(dlCam:Cross(Vector3.yAxis))
+		scan = { D0 = dlCam, Up = upwind, Dists = {}, Done = false }
+		scanPos = camPos
+		if body.Id ~= scanBodyId then
+			scanBodyId = body.Id
+			fetchNow, openNow = 1e6, 1
+		end
+	end
+	if scan then
+		stepScan(body)
+		if scan.Done then
+			if scan.NoWater then
+				fetchNow, openNow = 50, 0
+			else
+				local ds = scan.Dists
+				-- (+120: the sheet's waves are judged a little downwind of the camera, not right at the shore)
+				fetchNow = (ds[0] or 50) + 120
+				if fetchNow >= FETCH_MAX then
+					fetchNow = 1e6
+				end
+				local arr = {}
+				for r = 1, 8 do
+					arr[#arr + 1] = ds[r] or 0
+				end
+				table.sort(arr, function(a, b)
+					return a > b
+				end)
+				-- open sea if the water reaches far in any direction (a lake is closed all round)
+				openNow = smoothstep(900, 2600, 0.7 * arr[1] + 0.3 * arr[2])
+			end
+			scan = nil
+			scanDoneT = now
+		end
+	end
+	if newBody then
+		fetchSm, openSm = fetchNow, openNow
+	else
+		local kf = 1 - exp(-dt / 4)
+		fetchSm = exp(math.log(max(fetchSm, 1)) + (math.log(max(fetchNow, 1)) - math.log(max(fetchSm, 1))) * kf)
+		openSm += (openNow - openSm) * kf
+	end
+	-- capillary ripples (the ripple normal map) need a breeze; below it the surface is a mirror
+	setRipples(seaU > (if rippleOn then 0.9 else 1.3))
+	-- wind angle on the anchor plane
+	local ang = builtAng
+	if seaDir then
+		local sd = seaDir :: Vector3
+		ang = math.atan2(sd:Dot(anchorA2), sd:Dot(anchorA1))
+	end
+	local dAng = math.abs(((ang - builtAng + PI) % (2 * PI)) - PI)
+	local dU = math.abs(seaU - builtU)
+	local dF = math.abs(math.log(max(fetchSm, 1) / max(builtFetch, 1)))
+	if newBody or builtU < 0 or (now - builtT > 1.2 and (dU > max(0.05 * builtU, 0.12) or dAng > 0.05 or dF > 0.15 or math.abs(openSm - builtOpen) > 0.04)) then
+		builtBodyId = body.Id
+		builtU, builtAng, builtFetch, builtOpen, builtT = seaU, ang, fetchSm, openSm, now
+		buildCount += 1
+		waveKey = body.Id .. ":" .. buildCount
+		buildWaves(body, seaU, ang, fetchSm, openSm, if newBody then nil else now)
+	end
+	return seaU, builtAng
+end
+
 local function step()
 	local e = em
 	local mp = sheet
@@ -1032,13 +1438,7 @@ local function step()
 		return
 	end
 
-	local U = windSpeedMS(body, now)
-	local ang = windAngle(body, now)
-	local key = body.Id .. ":" .. floor(U * 4) .. ":" .. floor(ang * 20)
-	if key ~= waveKey then
-		waveKey = key
-		buildWaves(body, U, ang)
-	end
+	local _, ang = updateSeaState(body, cf, dlCam, camPos, now)
 
 	-- grid centre: camera sub-point snapped on the anchor plane
 	local A = anchorDir :: Vector3
@@ -1055,12 +1455,15 @@ local function step()
 	local a2w = cf:VectorToWorldSpace(anchorA2)
 	local zSign = if ezw:Dot(a2w) >= 0 then 1 else -1
 
-	tideNow = tideAt(body, dlS)
+	-- a lake is too small for the moons to raise a tide: only connected, open water rises and falls
+	tideNow = tideAt(body, dlS) * openSm
+	-- calm water: no breaking surf or swash on the beach
+	local seaK = smoothstep(0.02, 0.4, seaHs)
 	local S = C + up * (seaR + 0.35)
 	-- swimming needs the sea height even while the camera is under the surface
 	curBody, curCF, curT = body, cf, now
 	curShorePh = if waves[1] then waves[1].W * now else 0
-	curRun = RUNUP_SCALE * clamp(1.2 * sumAmp, 0.5, 2.4)
+	curRun = RUNUP_SCALE * clamp(1.2 * sumAmp, 0.5, 2.4) * seaK
 	serviceDepth(body)
 	if camAlt < TROUGH_FLOOR + 0.2 then
 		if folder then folder:SetAttribute("Stage", "under") end
@@ -1075,7 +1478,10 @@ local function step()
 	setTerrainWaterHidden(true)
 	mp.CFrame = CFrame.fromMatrix(S, e1w, up, ezw)
 	-- vertex alpha is only honoured on the engine's transparent path (any Transparency above 0)
-	local wantT = if alphaOn and hasColors then 0.02 else 0
+	-- (a transparent sheet is drawn over every particle near it: while a ship's spray is up the sheet
+	-- goes opaque so the spray shows; the shallows lose their see-through look meanwhile)
+	local washUp = dwWorld ~= nil and dwStrength > 0.05 and os.clock() - dwStamp < 0.5
+	local wantT = if alphaOn and hasColors and not washUp then 0.02 else 0
 	if mp.Transparency ~= wantT then
 		mp.Transparency = wantT
 	end
@@ -1126,11 +1532,11 @@ local function step()
 	local sR, sG, sB = SHALLOW.R, SHALLOW.G, SHALLOW.B
 	local kR, kG, kB = skyC.R, skyC.G, skyC.B
 	local zR, zG, zB = (0.1 + 0.2 * kR) * dayF + 0.01, (0.25 + 0.2 * kG) * dayF + 0.015, (0.55 + 0.2 * kB) * dayF + 0.03
-	local capOn = smoothstep(5.5, 12, windNow)
+	local capOn = smoothstep(5.5, 12, windNow) * smoothstep(0.25, 1.0, seaHs)
 	local hCam = max(camAlt - tideNow, 0.5)
 	local shorePh = if wv[1] then wv[1].W * t else 0
 	-- run-up height grows with the sea state (about 0.6 x significant wave height)
-	local runMax = RUNUP_SCALE * clamp(1.2 * sumAmp, 0.5, 2.4)
+	local runMax = RUNUP_SCALE * clamp(1.2 * sumAmp, 0.5, 2.4) * seaK
 	curBody, curCF, curT, curRun, curShorePh = body, cf, t, runMax, shorePh
 	local foamK = FOAM_AMOUNT
 	-- shallow-water tint: light turquoise (sand seen through a little water), not the sand itself,
@@ -1181,6 +1587,7 @@ local function step()
 		local a = w.Kx * cx + w.Kz * cz - w.W * t + w.Ph
 		frameCa[wi], frameSa[wi] = cos(a), sin(a)
 	end
+	updateDownwash(C, cf, R, A)
 	for n = 1, nV do
 		local ring = vRing[n]
 		if still and ring >= OUTER_RING and (n % 2 ~= colPhase) then
@@ -1250,6 +1657,30 @@ local function step()
 				sz *= amp
 			end
 		end
+		-- a hovering ship's downwash: dimple, outward ripples, spray-white ring
+		local dwFo = 0
+		if dwOn then
+			local ex, ez = px - dwPx, pz - dwPz
+			local r2 = ex * ex + ez * ez
+			if r2 < dwR2 then
+				local r = sqrt(r2) + 0.01
+				local u = r / dwR0
+				local dim = dwS * 0.55 * exp(-2.2 * u * u)
+				local env = dwS * smoothstep(0.1, 0.55, u) * exp(-0.85 * u) * (1 - smoothstep(dwRmax * 0.7, dwRmax, r))
+				local an = math.atan2(ez, ex)
+				local ph1 = r * DW_K1 - t * DW_W1
+				local ph2 = r * DW_K2 - t * DW_W2 + an * 3
+				-- broken up along the ring so it is not a perfect target pattern
+				local a1 = env * 0.45 * (0.7 + 0.3 * sin(an * 5 + r * 0.21 - t * 1.3))
+				local a2 = env * 0.1
+				dy += a1 * sin(ph1) - dim
+				local gr = a1 * DW_K1 * cos(ph1) + a2 * DW_K2 * cos(ph2) + dim * 4.4 * u / dwR0
+				sx += gr * ex / r
+				sz += gr * ez / r
+				-- light: the flat foam particles carry the white water (vertex foam reads as blocky patches)
+				dwFo = env * (0.3 + 0.2 * sin(ph1 * 0.5 + an * 7 + t * 0.7))
+			end
+		end
 		local x = ox + dx
 		local z = oz + dz * zSign
 		local y = max(tideNow + dy + lift, TROUGH_FLOOR) - ringDrop[ring] * rimDrop - (x * x + z * z) * invTwoR
@@ -1304,7 +1735,7 @@ local function step()
 			-- (the engine's own glitter clips to white in its bright cores: this sun-coloured sheen around
 			-- it carries the colour, wide and golden when the sun is low)
 			local glint
-			if rippleOn then
+			if rippleOn or glossOn then
 				local sw = max(rx * sunX + ry * sunY + rz * sunZ, 0)
 				sw *= sw
 				sw *= sw
@@ -1369,7 +1800,7 @@ local function step()
 				-- thin breaking lines, broken up into lace
 				local band = smoothstep(0.82, 0.99, sin(shorePh + wd * 0.9 + 0.6)) + smoothstep(0.9, 1.4, dy / sumAmp) * 0.5
 				local lace = 0.55 + 0.45 * sin(px * 0.37 + t * 0.6) * sin(pz * 0.29 - t * 0.45)
-				surf = surfZone * clamp(band, 0, 1) * lace * 0.55
+				surf = surfZone * clamp(band, 0, 1) * lace * 0.55 * seaK
 			end
 			-- the swash front: a bright lacy edge where the run-up meets the sand, thin film behind it
 			-- water over the drawn sand (the low beach is drawn up to 2.6 studs under its true height)
@@ -1378,10 +1809,10 @@ local function step()
 			local margin = tideNow + lift - (el + 1.5 * kk - 2.6 * (1 - kk))
 			local front = 0
 			if margin > -0.3 and margin < 1.2 then
-				front = (1 - smoothstep(0.05, 0.6, margin)) * (0.35 + 0.5 * uprush) * (0.6 + 0.4 * sin(px * 0.53 + pz * 0.41))
+				front = (1 - smoothstep(0.05, 0.6, margin)) * (0.35 + 0.5 * uprush) * (0.6 + 0.4 * sin(px * 0.53 + pz * 0.41)) * seaK
 			end
 			local cap = capOn * smoothstep(1.05, 1.6, dy / sumAmp) * 0.45
-			local fo = clamp(max(surf, front, cap) * foamK, 0, 1)
+			local fo = clamp(max(surf, front, cap) * foamK + dwFo, 0, 1)
 			cr += (FOAM.R * bodyLit - cr) * fo
 			cg += (FOAM.G * bodyLit - cg) * fo
 			cb += (FOAM.B * bodyLit - cb) * fo
@@ -1405,6 +1836,12 @@ local function step()
 		folder:SetAttribute("Tide", tideNow)
 
 		folder:SetAttribute("Wind", windNow)
+		folder:SetAttribute("Downwash", if dwOn then dwS else 0)
+		folder:SetAttribute("WindReal", windReal)
+		folder:SetAttribute("Fetch", fetchSm)
+		folder:SetAttribute("Open", openSm)
+		folder:SetAttribute("Hs", seaHs)
+		folder:SetAttribute("RipplesOn", rippleOn)
 		folder:SetAttribute("Body", body.Id)
 		folder:SetAttribute("Waves", #wv)
 		folder:SetAttribute("PeakLambda", if wv[1] then wv[1].Lambda else 0)
@@ -1419,7 +1856,12 @@ function M.Start(deps: { [string]: any })
 		return
 	end
 	started = true
+	if Wind and Wind.StartClientDriver then
+		pcall(Wind.StartClientDriver, registry, PM)
+	end
+	local lightingSvc = game:GetService("Lighting")
 	RunService:BindToRenderStep("OceanWaveStep", Enum.RenderPriority.Camera.Value + 6, function()
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then return end
 		local ok, err = pcall(step)
 		if not ok then
 			warn("[OceanWaveRenderer] " .. tostring(err))

@@ -27,7 +27,25 @@ local TREE_RAD = 3 -- full-detail forests within this ring (~200-250 studs); bey
 local LOD1_RAD = 14 -- simple trees out to ~900 studs
 local LOD2_RAD = 31 -- simplest trees out to ~2000 studs
 local FAR_DENSITY = 1.0 -- 0.5 = half as many distant trees (cheaper), 1.5 = denser
+-- perf: players on a lower graphics level get fewer distant trees (the far forest is ~15k parts)
+do
+	local okQ, q = pcall(function()
+		return UserSettings().GameSettings.SavedQualityLevel.Value
+	end)
+	if okQ and type(q) == "number" and q > 0 then
+		FAR_DENSITY = if q <= 3 then 0.55 elseif q <= 6 then 0.75 else 1.0
+	end
+end
 local FAR_BUDGET = 0.003 -- seconds per frame for distant forests once the ground is built
+-- Farthest tier (LOD3): forest "stands" (one baked clump of very simple trees per 64-stud spot of
+-- forest) and far landmarks, in 256-stud blocks beyond the per-chunk rings. Rings count the camera's
+-- height too, so as you climb the near rings coarsen and the stands take over; forests stay visible
+-- from the air up to FOREST_ALT instead of vanishing at CLEAR_ALT.
+local BLOCK = 256 -- studs per block side (4 x 4 chunks)
+local STAND = 64 -- one stand per 64-stud spot
+local LOD3_IN = 8 -- blocks at least this far (block rings, counting height) use stands
+local LOD3_RAD = 20 -- stands out to ~5,000 studs
+local FOREST_ALT = 3600 -- above this height (studs over the ground) all trees are cleared
 local ACTIVE_ALT = 650
 local CLEAR_ALT = 900
 local RAISE = 1.5
@@ -75,6 +93,7 @@ local coneTemplate: MeshPart? = nil
 local coneEM: any = nil
 
 local active = false
+local voxOn = false -- voxel ground and full-detail trees are built (camera low enough)
 local activeBody: any = nil
 local activeCF: CFrame? = nil
 local lastSeenCF: CFrame? = nil
@@ -215,9 +234,64 @@ local function applyPalette(body: any)
 			terrain:SetMaterialColor(m, c)
 		end)
 	end
+	-- Planet Generator worlds: material colours follow the temperature (tholin ground, baked rock...)
+	local climate = body.Climate
+	if climate then
+		local T: number = climate.TempK
+		local over: { [Enum.Material]: Color3 } = {}
+		if T < 75 then
+			over[Mat.Ground] = Color3.fromRGB(116, 70, 52)
+			over[Mat.Snow] = Color3.fromRGB(238, 234, 228)
+			over[Mat.Glacier] = Color3.fromRGB(206, 200, 194)
+			over[Mat.Rock] = Color3.fromRGB(150, 138, 128)
+		elseif T < 150 then
+			over[Mat.Ground] = Color3.fromRGB(170, 150, 128)
+			over[Mat.Snow] = Color3.fromRGB(232, 232, 228)
+			over[Mat.Glacier] = Color3.fromRGB(204, 208, 212)
+			over[Mat.Ice] = Color3.fromRGB(198, 214, 226)
+			over[Mat.Rock] = Color3.fromRGB(150, 146, 140)
+		elseif T < 390 then
+			over[Mat.Snow] = Color3.fromRGB(232, 240, 248)
+			over[Mat.Glacier] = Color3.fromRGB(150, 190, 220)
+			over[Mat.Ice] = Color3.fromRGB(196, 218, 234)
+			over[Mat.Limestone] = Color3.fromRGB(226, 220, 204)
+			if T >= 300 then
+				-- hot dry ground: sun-baked ochre and rust instead of the temperate palette
+				local k = math.clamp((T - 300) / 70, 0, 1)
+				over[Mat.Sand] = Color3.fromRGB(198, 172, 124):Lerp(Color3.fromRGB(190, 138, 90), k)
+				over[Mat.Ground] = Color3.fromRGB(132, 104, 72):Lerp(Color3.fromRGB(152, 100, 66), k)
+				over[Mat.Sandstone] = Color3.fromRGB(176, 128, 86):Lerp(Color3.fromRGB(166, 108, 72), k)
+			end
+			if T < 276 then
+				over[Mat.Ground] = Color3.fromRGB(110, 100, 78)
+			end
+		elseif T < 1250 then
+			local k = math.clamp((T - 420) / 600, 0, 1)
+			over[Mat.Ground] = Color3.fromRGB(150, 112, 82):Lerp(Color3.fromRGB(68, 58, 54), k)
+			over[Mat.Sand] = Color3.fromRGB(176, 136, 96):Lerp(Color3.fromRGB(86, 72, 64), k)
+			over[Mat.Sandstone] = Color3.fromRGB(150, 108, 74):Lerp(Color3.fromRGB(78, 62, 56), k)
+			over[Mat.Basalt] = Color3.fromRGB(54, 46, 44)
+			over[Mat.Slate] = Color3.fromRGB(84, 74, 68):Lerp(Color3.fromRGB(52, 46, 44), k)
+			over[Mat.Limestone] = Color3.fromRGB(214, 204, 182)
+			over[Mat.CrackedLava] = Color3.fromRGB(232, 96, 30)
+		else
+			-- lava worlds: black basalt crust, dark ash, glowing cracked lava
+			over[Mat.Ground] = Color3.fromRGB(46, 40, 40)
+			over[Mat.Basalt] = Color3.fromRGB(36, 32, 32)
+			over[Mat.Slate] = Color3.fromRGB(44, 40, 40)
+			over[Mat.Rock] = Color3.fromRGB(52, 46, 44)
+			over[Mat.Sand] = Color3.fromRGB(58, 50, 48)
+			over[Mat.CrackedLava] = Color3.fromRGB(240, 104, 30)
+		end
+		for m, c in pairs(over) do
+			pcall(function()
+				terrain:SetMaterialColor(m, c)
+			end)
+		end
+	end
 	-- one pcall per property: Decoration is not writable from game scripts in every context
 	local props: { [string]: any } = {
-		Decoration = true, -- grass blades (also set on the Terrain in Studio)
+		Decoration = (body.Climate == nil or body.Climate.Vegetation == true), -- grass blades (also set on the Terrain in Studio)
 		GrassLength = 0.9,
 		-- fairly opaque: the planet mesh's own sea plane sits just under the voxel water
 		WaterColor = Color3.fromRGB(28, 84, 102),
@@ -251,6 +325,31 @@ local function surfaceMaterial(arch: string, c: Column, w1: number, w2: number, 
 			return Mat.Rock, Mat.Rock
 		end
 		return Mat.Sand, Mat.Rock
+	end
+	-- Planet Generator biomes (PlanetClimate) map to materials whatever the palette
+	local cb = c.Biome
+	if cb == "SeaIce" then
+		return (if n2 > 0.35 then Mat.Ice else Mat.Glacier), Mat.Ice
+	elseif cb == "Frost" then
+		return Mat.Snow, Mat.Glacier
+	elseif cb == "Tholin" then
+		return (if n1 > 0.15 then Mat.Ground else Mat.Glacier), Mat.Glacier
+	elseif cb == "Tundra" then
+		if s < 0.78 then
+			return Mat.Rock, Mat.Rock
+		end
+		return (if n2 > 0.45 then Mat.Snow elseif n1 > 0 then Mat.Ground else Mat.Mud), Mat.Rock
+	elseif cb == "SaltFlat" then
+		return Mat.Limestone, Mat.Sandstone
+	elseif cb == "Scorched" then
+		if s < 0.8 then
+			return Mat.Slate, Mat.Basalt
+		end
+		return (if n1 > 0.25 then Mat.Ground elseif n2 > 0 then Mat.Sand else Mat.Basalt), Mat.Basalt
+	elseif cb == "HotRock" then
+		return (if n2 > -0.1 then Mat.CrackedLava else Mat.Basalt), Mat.Basalt
+	elseif cb == "Lava" and pal ~= "Volcanic" then
+		return Mat.CrackedLava, Mat.Basalt
 	end
 	if c.Elev < 2.3 and c.Slope > 0.8 and pal == "Terrestrial" then
 		-- the swash zone: sand the run-up keeps wet (dark and glossy)
@@ -516,6 +615,14 @@ local function ensureCone(): MeshPart?
 			em:AddTriangle(top, ring[k2], ring[k])
 			em:AddTriangle(bot, ring[k], ring[k2])
 		end
+		-- bake to FixedSize: a live dynamic EditableMesh reserves ~1/8 of the shared mesh budget
+		local okF, fx = pcall(function()
+			return AssetService:CreateEditableMeshAsync(Content.fromObject(em), { FixedSize = true })
+		end)
+		if okF and fx then
+			pcall(function() em:Destroy() end)
+			em = fx
+		end
 		coneEM = em
 		return AssetService:CreateMeshPartAsync(Content.fromObject(em))
 	end)
@@ -685,7 +792,7 @@ local ROCK_TINT: { [string]: Color3 } = {
 	Terrestrial = Color3.fromRGB(152, 148, 142),
 	Desert = Color3.fromRGB(176, 112, 82),
 	Barren = Color3.fromRGB(150, 148, 144),
-	Ice = Color3.fromRGB(150, 170, 190),
+	Ice = Color3.fromRGB(172, 186, 200), -- old, dust-stained water-ice blocks: a little darker than fresh frost
 	Volcanic = Color3.fromRGB(66, 62, 64),
 	Hazy = Color3.fromRGB(128, 106, 84),
 }
@@ -734,6 +841,21 @@ local function groundCF(c: Column, centre: Vector3, rng: Random, sink: number, f
 	return CFrame.fromMatrix(pos, right, up, back) * CFrame.Angles(0, rng:NextNumber() * math.pi * 2, 0)
 end
 
+-- Small stones vanished into the voxel ground (its surface ends up 1-2 studs above the sampled
+-- column on rough moon relief). Re-seat a placement on the real terrain surface below it.
+local snapParams = RaycastParams.new()
+snapParams.FilterType = Enum.RaycastFilterType.Include
+snapParams.FilterDescendantsInstances = { workspace.Terrain }
+snapParams.IgnoreWater = true
+local function snapToVoxels(cf: CFrame, up: Vector3, sink: number): CFrame
+	local hit = workspace:Raycast(cf.Position + up * 14, -up * 30, snapParams)
+	if not hit then
+		return cf
+	end
+	local target = hit.Position - up * sink
+	return cf + (target - cf.Position):Dot(up) * up
+end
+
 local function vary(c: Color3, rng: Random, amt: number): Color3
 	local k = 1 - amt + rng:NextNumber() * amt * 1.6
 	return Color3.new(math.clamp(c.R * k, 0, 1), math.clamp(c.G * k, 0, 1), math.clamp(c.B * k, 0, 1))
@@ -750,17 +872,22 @@ local TREE_P = 0.6 -- trees per slot in closed forest
 local FAR_THIN = 0.55 -- share of trees kept in the outer low-detail ring (the inner ring keeps all)
 local FAR_DENSE_RING = TREE_RAD + 2 -- up to this ring the low-detail forest matches the near one 1:1
 local FAR_L2_SPLIT = 9 -- thinned ring: LOD1 models up to here, LOD2 models beyond (want 4)
-local L2_MUL = 1.6 -- the simplest ring samples every 4th slot, so it keeps more of those
+local L2_MUL = 1.25 -- perf: was 1.6 (the simplest ring held ~6k of the ~15k far trees) -- the simplest ring samples every 4th slot, so it keeps more of those
 local FAR_ROCK_MIN = 4.5 -- outcrops at least this big are drawn far away too
 -- wide crowns need more room: share of accepted slots each species keeps
 local KIND_KEEP: { [string]: number } = { spruce = 1, pine = 0.7, birch = 0.8, oak = 0.42 }
 
+-- Ice moons and Titan-like worlds get no crystal pillars or rock spires (nothing like them forms
+-- there); Io-like sulfur moons keep lava columns but no glowing vents
 local FEATURES: { [string]: { string } } = {
 	Desert = { "hoodoo" },
 	Volcanic = { "basalt", "basalt", "vent" },
-	Ice = { "icecrystal" },
-	Hazy = { "spire" },
 }
+local SULFUR_FEATURES = { "basalt" }
+-- Airless and hazy moons: share of flat 16-stud slots with a boulder (was 0.07), plus loose rubble
+local MOON_PAL: { [string]: boolean } = { Barren = true, Ice = true, Volcanic = true, Hazy = true }
+local MOON_OUTCROP_P = 0.28
+local MOON_RUBBLE = 44 -- stones per 64-stud chunk, near only
 
 local function sh(i: number, j: number, bs: number, k: number): number
 	return hash2(i, j, bs + k * 1.37)
@@ -858,6 +985,50 @@ local function slotCF(c: Column, centre: Vector3, sink: number, jit: number, j1:
 	return CFrame.fromMatrix(pos, r2, up2, r2:Cross(up2).Unit) * CFrame.Angles(0, yaw, 0)
 end
 
+-- Far ground is drawn by PlanetQuadtreeRenderer tiles, not voxels. A tile's surface is the chord
+-- between its vertices (~distance/9 apart out there) and land is dropped a little under its true
+-- height, so on ridges and peaks the drawn ground lies well below the real one and trees placed on the
+-- real height floated over far mountains. This estimates how far the drawn ground sits below the
+-- true surface at this spot (from the camera distance at build time) so far objects sink to match.
+local quadRenderer: any = nil
+local quadRendererTried = false
+local function drawnGroundDrop(body: any, bodyCF: CFrame, centre: Vector3, c: Column): number
+	local cam = workspace.CurrentCamera
+	if not cam then
+		return 0
+	end
+	local d = (centre + c.Rel - cam.CFrame.Position).Magnitude
+	if d < 700 then
+		return 0 -- voxel ground there
+	end
+	-- exact: the radius the baked tile under this spot is drawn at
+	if not quadRendererTried then
+		quadRendererTried = true
+		local m = script.Parent:FindFirstChild("PlanetQuadtreeRenderer")
+		if m then
+			local ok, mod = pcall(require, m)
+			if ok and type(mod) == "table" and mod.DrawnRadius then
+				quadRenderer = mod
+			end
+		end
+	end
+	if quadRenderer then
+		local ok, r = pcall(quadRenderer.DrawnRadius, body.Id, bodyCF:VectorToObjectSpace(c.Dir))
+		if ok and type(r) == "number" then
+			return math.clamp(c.Rel.Magnitude - r, 0, 220)
+		end
+	end
+	-- estimate when no tile is baked there yet
+	local s = math.clamp(d / 9, 16, 450) -- tile vertex spacing at this range
+	local h = c.Rel.Magnitude
+	local a = sampleColumn(body, bodyCF, centre, c.W1 + s * 0.5, c.W2 + s * 0.35, 0)
+	local b = sampleColumn(body, bodyCF, centre, c.W1 - s * 0.5, c.W2 - s * 0.35, 0)
+	local chord = math.max(0, h - (a.Rel.Magnitude + b.Rel.Magnitude) * 0.5)
+	local seaRef = if body.HasOcean then (body.OceanRadius or body.Radius) else body.Radius
+	local landSink = math.min(s * 0.15, 30, math.max(h - seaRef - 3, 0) * 0.5)
+	return math.min(chord + landSink, 160)
+end
+
 type RockPlan = { Kind: string, Size: Vector3, Variant: number, Yaw: number, Tint: Color3?, Sink: number, Follow: number, Lean: number, LeanA: number, J1: number, J2: number, Feature: boolean, Big: number }
 
 -- The outcrop or landmark of 16-stud slot (ri, rj), if any
@@ -868,8 +1039,9 @@ local function rockPlan(body: any, c: Column, ri: number, rj: number, seed: numb
 	local h = sh(ri, rj, bs + 50, 1)
 	local s = c.Slope
 	local rocky = not green or c.Biome == "Rock" or c.Biome == "Highland" or c.Biome == "Snow"
-	local pOut = (1 - smoothstep(0.7, 0.9, s)) * 0.45 + (if rocky then 0.07 else 0.01)
-	local feats = FEATURES[palName]
+	local moon = MOON_PAL[palName] == true and body.Archetype ~= "Volcanic"
+	local pOut = (1 - smoothstep(0.7, 0.9, s)) * 0.45 + (if moon then MOON_OUTCROP_P elseif rocky then 0.07 else 0.01)
+	local feats = if body.Archetype == "VolcanicSulfur" then SULFUR_FEATURES else FEATURES[palName]
 	-- landmarks come in fields (hoodoo badlands, column flows, crystal beds), rare elsewhere
 	local field = if feats then smoothstep(0.15, 0.45, math.noise(c.W1 / 520 + 3.1, c.W2 / 520, seed + 9.7)) else 0
 	local pFeat = if feats then (0.004 + 0.05 * field) * smoothstep(0.8, 0.95, s) else 0
@@ -897,13 +1069,14 @@ local function rockPlan(body: any, c: Column, ri: number, rj: number, seed: numb
 	if h >= pFeat + pOut then
 		return nil
 	end
-	local big = 3 + r3 ^ 1.6 * (if s < 0.85 then 9 else 5)
+	-- moons: mostly knee-high boulders, a few large ejecta blocks
+	local big = if moon then 2.4 + r3 ^ 2.2 * (if s < 0.85 then 11 else 8) else 3 + r3 ^ 1.6 * (if s < 0.85 then 9 else 5)
 	local r5, r6, r7, r8 = sh(ri, rj, bs + 50, 10), sh(ri, rj, bs + 50, 11), sh(ri, rj, bs + 50, 12), sh(ri, rj, bs + 50, 13)
 	local sv = Vector3.new(big * (0.9 + r5 * 0.5), big * (0.7 + r6 * 0.5), big * (0.9 + r7 * 0.5))
 	local kind = "rock"
 	if green and d > 0.3 and r8 < 0.7 then
 		kind = "mossrock"
-	elseif palName == "Ice" and r8 < 0.6 then
+	elseif palName == "Ice" and r8 < 0.85 then
 		kind = "icerock"
 	end
 	base.Kind = kind
@@ -924,6 +1097,10 @@ local function buildFlora(body: any, chunk: Chunk, cols: { { Column } }, centre:
 	end
 	local palName = paletteFor(body.Archetype or "Terrestrial")
 	local green = palName == "Terrestrial"
+	-- this world type's own objects are built on first use (see FloraLibrary.Init)
+	if Flora and Flora.EnsureGroup and palName ~= "Terrestrial" and palName ~= "Barren" then
+		Flora.EnsureGroup(palName)
+	end
 	local seed = (body.Seed or 17) * 0.29
 	local bs = (body.Seed or 17) * 0.61
 	local rng = Random.new(math.floor(hash2(chunk.I, chunk.J, (body.Seed or 17) * 0.37) * 1e6))
@@ -975,6 +1152,7 @@ local function buildFlora(body: any, chunk: Chunk, cols: { { Column } }, centre:
 	-- 4. Outcrops and landmarks on every world, one per accepted 16-stud slot (shared with the
 	-- distant ring), then scree below steep outcrops and mossy stones on the forest floor (near only)
 	local rockTint = ROCK_TINT[palName] or ROCK_TINT.Barren
+	local moonPal = MOON_PAL[palName] == true and body.Archetype ~= "Volcanic"
 	local rper = CHUNK // ROCK_SLOT
 	local rvox = ROCK_SLOT // VOX
 	for a = 0, rper - 1 do
@@ -995,6 +1173,9 @@ local function buildFlora(body: any, chunk: Chunk, cols: { { Column } }, centre:
 			end
 			table.insert(placed, { P = c.Rel, R = r * 0.6 })
 			local cf = slotCF(c, centre, rp.Sink, 3, rp.J1, rp.J2, rp.Lean, rp.LeanA, rp.Yaw, c.Normal, rp.Follow)
+			if moonPal and not rp.Feature then
+				cf = snapToVoxels(cf, c.Dir, rp.Sink)
+			end
 			Flora.Place(rp.Kind, rng, cf, rp.Size, folder, { Collide = true, Tint = rp.Tint, Variant = rp.Variant })
 			-- scree below steep outcrops
 			if not rp.Feature and c.Slope < 0.92 and rng:NextNumber() < 0.5 then
@@ -1010,6 +1191,32 @@ local function buildFlora(body: any, chunk: Chunk, cols: { { Column } }, centre:
 					Flora.Place("rock", rng, groundCF(c2, centre, rng, sv2.Y * 0.25, 0.8, 0.4, 3), sv2, folder, { Collide = ss > 1, Tint = vary(rockTint, rng, 0.2) })
 				end
 			end
+		end
+	end
+	if MOON_PAL[palName] and body.Archetype ~= "Volcanic" and Flora.Has("rock") then
+		-- 5. Moon rubble: loose stones and pebbles everywhere, in clusters, ground-tinted
+		local kindR = if palName == "Ice" and Flora.Has("icerock") then "icerock" else "rock"
+		for _ = 1, MOON_RUBBLE do
+			local c = pick()
+			if c.Ocean or c.Slope < 0.6 then
+				continue
+			end
+			-- clustered: denser where a slow noise field is high (ejecta blankets, rubble fans)
+			local cl = math.noise(c.W1 / 90 + 5.2, c.W2 / 90, seed + 2.9)
+			if rng:NextNumber() > 0.5 + cl * 0.9 then
+				continue
+			end
+			local ss = 0.7 + rng:NextNumber() ^ 2 * 2.8
+			if not free(c.Rel, ss * 0.6) then
+				continue
+			end
+			local sv = Vector3.new(ss * (0.8 + rng:NextNumber() * 0.6), ss * (0.5 + rng:NextNumber() * 0.4), ss * (0.8 + rng:NextNumber() * 0.5))
+			local tint = vary(rockTint, rng, 0.2)
+			if palName == "Volcanic" and rng:NextNumber() < 0.25 then
+				tint = tint:Lerp(Color3.fromRGB(196, 178, 104), 0.5) -- sulfur-crusted
+			end
+			local cf = snapToVoxels(groundCF(c, centre, rng, sv.Y * 0.3, 0.8, 0.4, 3), c.Dir, sv.Y * 0.3)
+			Flora.Place(kindR, rng, cf, sv, folder, { Collide = ss > 1.2, Tint = tint })
 		end
 	end
 	if green and Flora.Has("bush") then
@@ -1076,7 +1283,7 @@ local function buildFar(body: any, cell: FarCell, want: number): Folder?
 	local bodyCF = activeCF :: CFrame
 	local centre = bodyCF.Position
 	local ring = math.max(math.abs(cell.I - (centreI :: number)), math.abs(cell.J - (centreJ :: number)))
-	local onVoxels = ring < RAD
+	local onVoxels = voxOn and ring < RAD
 	local off = if onVoxels then RAISE else 0
 	local seed = (body.Seed or 17) * 0.29
 	local bs = (body.Seed or 17) * 0.61
@@ -1134,7 +1341,7 @@ local function buildFar(body: any, cell: FarCell, want: number): Folder?
 				if not t or nearPOI(body, c.Dir) then
 					continue
 				end
-				local cf = slotCF(c, centre, sink, 3, t.J1, t.J2, t.Lean, t.LeanA, t.Yaw, nil, 0)
+				local cf = slotCF(c, centre, sink + drawnGroundDrop(body, bodyCF, centre, c), 3, t.J1, t.J2, t.Lean, t.LeanA, t.Yaw, nil, 0)
 				Flora.PlaceLod(t.Kind, level, nil :: any, cf, t.Scale * sizeK, out(), t.Tint, t.Variant)
 			end
 		end
@@ -1156,8 +1363,231 @@ local function buildFar(body: any, cell: FarCell, want: number): Folder?
 				if not rp or (want == 3 and not rp.Feature) or rp.Big < FAR_ROCK_MIN or nearPOI(body, c.Dir) then
 					continue
 				end
-				local cf = slotCF(c, centre, rp.Sink + (sink - 0.8), 3, rp.J1, rp.J2, rp.Lean, rp.LeanA, rp.Yaw, c.Normal, rp.Follow)
+				local cf = slotCF(c, centre, rp.Sink + (sink - 0.8) + drawnGroundDrop(body, bodyCF, centre, c), 3, rp.J1, rp.J2, rp.Lean, rp.LeanA, rp.Yaw, c.Normal, rp.Follow)
 				Flora.PlaceLod(rp.Kind, level, nil :: any, cf, rp.Size, out(), rp.Tint, rp.Variant)
+			end
+		end
+	end
+	return folder
+end
+
+-- Scaled space for the distant forest ---------------------------------------------------------------
+-- PlanetQuadtreeRenderer draws ground more than ScaledSpace.NEAR_IDENTITY (1,500) studs from the camera
+-- as a homothetic copy pulled toward the eye (depth squashed toward 2,500 studs). Trees at their true
+-- spot out there would sit behind that ground and vanish, so every far tree / stand / landmark is drawn
+-- the same way: at cam + (p - cam) * k with its size times k, k = TerrainDepth(d) / d from the object's
+-- own centre (the tiles use their nearest point, so their k is never smaller: the ground stays behind
+-- the trees). On screen nothing changes; only depth does. k = 1 inside 1,500 studs.
+type ScaledEntry = { P: BasePart, CF: CFrame, S: Vector3, K: number, Cam: Vector3, Hid: boolean? }
+local SS: any = nil
+local scaled: { ScaledEntry } = {}
+local scaledI = 1
+local SCALE_BUDGET = 0.0015
+local SCALE_BUDGET_MOVING = 0.0045
+local lastScaledCam: Vector3? = nil
+local bulkParts: { BasePart } = {}
+local bulkCFs: { CFrame } = {}
+
+local function scaledK(e: ScaledEntry, cam: Vector3): number
+	local d = (e.CF.Position - cam).Magnitude
+	if d <= SS.NEAR_IDENTITY then
+		return 1
+	end
+	return SS.TerrainDepth(d) / d
+end
+
+-- registers the parts of a freshly built far folder (before it is parented) and places them for `cam`
+local function registerScaled(folder: Instance, cam: Vector3)
+	if not SS then
+		return
+	end
+	for _, p in ipairs(folder:GetChildren()) do
+		if p:IsA("BasePart") then
+			local e: ScaledEntry = { P = p, CF = p.CFrame, S = p.Size, K = 1, Cam = cam }
+			local k = scaledK(e, cam)
+			if k < 1 then
+				p.Size = e.S * k
+				p.CFrame = SS.Place(cam, e.CF, k)
+				e.K = k
+			end
+			table.insert(scaled, e)
+		end
+	end
+end
+
+-- Pulled toward the eye, a tree beyond the horizon would be drawn in front of the sea that really hides
+-- it: hide anything whose sight line passes under sea level (a little margin keeps coast trees).
+local function behindHorizon(p: Vector3, cam: Vector3, c: Vector3, rOcc: number): boolean
+	local v = p - cam
+	local vv = v:Dot(v)
+	if vv < 1 then
+		return false
+	end
+	local t = -(cam - c):Dot(v) / vv
+	if t <= 0 or t >= 0.97 then
+		return false
+	end
+	return (cam + v * t - c).Magnitude < rOcc
+end
+
+-- keeps the copies in step with the camera, a slice of the list per frame (dead parts are dropped)
+local function stepScaled()
+	local n = #scaled
+	if not SS or n == 0 then
+		return
+	end
+	local cam = (workspace.CurrentCamera :: Camera).CFrame.Position
+	local bc = if activeCF then (activeCF :: CFrame).Position else nil
+	local rOcc = if activeBody then ((activeBody.OceanRadius or activeBody.Radius) - 6) else 0
+	local t0 = os.clock()
+	-- while the camera moves every copy goes stale at once: give the pass more time then, so far
+	-- trees keep up with the ground (each copy moves by (1 - k) of the camera's motion)
+	local budget = SCALE_BUDGET
+	if lastScaledCam and (cam - lastScaledCam).Magnitude > 0.5 then
+		budget = SCALE_BUDGET_MOVING
+	end
+	lastScaledCam = cam
+	table.clear(bulkParts)
+	table.clear(bulkCFs)
+	local visited = 0
+	while visited < n do
+		if scaledI > #scaled then
+			scaledI = 1
+		end
+		local e = scaled[scaledI]
+		if not e then
+			break
+		end
+		visited += 1
+		if e.P.Parent == nil then
+			-- swap-remove; the entry moved into this slot is handled on a later visit
+			scaled[scaledI] = scaled[#scaled]
+			scaled[#scaled] = nil
+		else
+			local k = scaledK(e, cam)
+			if k < 1 and bc then
+				local hid = behindHorizon(e.CF.Position, cam, bc, rOcc)
+				if hid ~= (e.Hid == true) then
+					e.Hid = hid
+					e.P.LocalTransparencyModifier = if hid then 1 else 0
+				end
+			elseif e.Hid then
+				e.Hid = false
+				e.P.LocalTransparencyModifier = 0
+			end
+			local kChanged = math.abs(k - e.K) > 2e-4
+			if (k < 1 or e.K < 1) and (kChanged or (cam - e.Cam).Magnitude > 0.5) then
+				if kChanged then
+					e.P.Size = e.S * k
+					e.K = k
+				end
+				e.Cam = cam
+				table.insert(bulkParts, e.P)
+				table.insert(bulkCFs, SS.Place(cam, e.CF, e.K))
+			end
+			scaledI += 1
+		end
+		if visited % 64 == 0 and os.clock() - t0 > budget then
+			break
+		end
+	end
+	if #bulkParts > 0 then
+		workspace:BulkMoveTo(bulkParts, bulkCFs, Enum.BulkMoveMode.FireCFrameChanged)
+	end
+end
+
+-- Far tier block (BLOCK studs): one forest stand per accepted 64-stud spot, plus far landmarks.
+-- Stands use the same forest cover, species zones and treeline as the near trees, so the far forest
+-- has the same edges, clearings and colours; they lean half-way into the slope and their trunks reach
+-- under the ground, so they sit on hillsides without floating.
+local function buildBlock(body: any, blk: FarCell): Folder?
+	local bodyCF = activeCF :: CFrame
+	local centre = bodyCF.Position
+	local seed = (body.Seed or 17) * 0.29
+	local bs = (body.Seed or 17) * 0.61
+	local palName = paletteFor(body.Archetype or "Terrestrial")
+	local green = palName == "Terrestrial"
+	local feats = if body.Archetype == "VolcanicSulfur" then SULFUR_FEATURES else FEATURES[palName]
+	local useStands = green and Flora.StandsReady == true
+	local folder: Folder? = nil
+	local function out(): Folder
+		if not folder then
+			folder = Instance.new("Folder")
+			;(folder :: Folder).Name = "Far5_" .. key(blk.I, blk.J)
+		end
+		return folder :: Folder
+	end
+	local function column(w1: number, w2: number, withSlope: boolean): Column
+		local c = sampleColumn(body, bodyCF, centre, w1, w2, 0)
+		if withSlope then
+			local cu = sampleColumn(body, bodyCF, centre, w1 + 12, w2, 0)
+			local cv = sampleColumn(body, bodyCF, centre, w1, w2 + 12, 0)
+			local nn = (cu.Rel - c.Rel):Cross(cv.Rel - c.Rel)
+			if nn.Magnitude > 1e-6 then
+				local nu = nn.Unit
+				if nu:Dot(c.Dir) < 0 then
+					nu = -nu
+				end
+				c.Normal = nu
+				c.Slope = math.abs(nu:Dot(c.Dir))
+			end
+		end
+		return c
+	end
+	local n = BLOCK // STAND
+	local TAU = math.pi * 2
+	for a = 0, n - 1 do
+		for b = 0, n - 1 do
+			local si, sj = blk.I * n + a, blk.J * n + b
+			local w1 = (si + 0.5 + (sh(si, sj, bs + 90, 1) - 0.5) * 0.4) * STAND
+			local w2 = (sj + 0.5 + (sh(si, sj, bs + 90, 2) - 0.5) * 0.4) * STAND
+			local c = column(w1, w2, false)
+			if c.Ocean or c.Biome == "Beach" then
+				continue
+			end
+			if useStands and forestCover(body, c, seed) > 0.06 then
+				c = column(w1, w2, true)
+				local d, e = forestCover(body, c, seed)
+				if d > 0.06 and sh(si, sj, bs + 90, 3) < d * 1.5 and not nearPOI(body, c.Dir) then
+					local group
+					if e > 0.44 then
+						group = "krummholz"
+					else
+						local sp = math.noise(c.W1 / 150 + 7.3, c.W2 / 150, seed + 4.4)
+						local cw = smoothstep(0.1, 0.3, e + sp * 0.12)
+						if c.Biome == "Highland" then
+							cw = math.max(cw, 0.8)
+						end
+						group = if cw > 0.7 then "conifer" elseif cw < 0.3 then "broadleaf" else "mixed"
+					end
+					local sc = 0.85 + sh(si, sj, bs + 90, 4) * 0.3
+					if group ~= "krummholz" then
+						sc *= (0.8 + 0.2 * d) * (1 - 0.35 * smoothstep(0.25, 0.44, e))
+					end
+					local cf = slotCF(c, centre, 2.5 + drawnGroundDrop(body, bodyCF, centre, c), 0, 0, 0, 0, 0, sh(si, sj, bs + 90, 5) * TAU, c.Normal, 0.45)
+					Flora.PlaceStand(group, d > 0.5, sh(si, sj, bs + 90, 6), cf, sc, out())
+				end
+			end
+			if feats then
+				-- landmarks: about as many per spot as its 16 near rock slots would hold
+				local field = smoothstep(0.15, 0.45, math.noise(c.W1 / 520 + 3.1, c.W2 / 520, seed + 9.7))
+				local cnt = math.floor(16 * (0.004 + 0.05 * field) + sh(si, sj, bs + 90, 7))
+				for q = 1, math.min(cnt, 4) do
+					local kind = feats[math.clamp(math.floor(sh(si, sj, bs + 93, q) * #feats) + 1, 1, #feats)]
+					if not Flora.Has(kind) then
+						continue
+					end
+					local o1 = (sh(si, sj, bs + 91, q) - 0.5) * STAND * 0.8
+					local o2 = (sh(si, sj, bs + 92, q) - 0.5) * STAND * 0.8
+					local cq = column(w1 + o1, w2 + o2, true)
+					if cq.Ocean or cq.Slope < 0.8 or nearPOI(body, cq.Dir) then
+						continue
+					end
+					local k = 0.75 + sh(si, sj, bs + 94, q) * 0.6
+					local cf = slotCF(cq, centre, 2.5 + drawnGroundDrop(body, bodyCF, centre, cq), 0, 0, 0, 0, 0, sh(si, sj, bs + 95, q) * TAU, nil, 0)
+					local tint = if kind == "spire" then (ROCK_TINT[palName] or ROCK_TINT.Barren) else nil
+					Flora.PlaceLod(kind, 3, nil :: any, cf, Vector3.new(k, k * 0.95, k), out(), tint, sh(si, sj, bs + 96, q))
+				end
 			end
 		end
 	end
@@ -1179,58 +1609,162 @@ local function farLevel(ring: number): number
 	return -1
 end
 
--- Keeps the distant rings in step with the centre chunk; builds under a frame budget, nearest first.
--- A cell keeps its old trees until the new level (or the full-detail chunk) is there, so nothing pops out.
-local farScanI, farScanJ, farMore = nil, nil, true
-local function stepFar(body: any, budget: number)
+-- Keeps the distant rings and far blocks in step with the camera; builds under a frame budget,
+-- nearest first. Nothing pops out: a cell keeps its old trees until the new level (or the full-detail
+-- chunk) is there, chunk cells stay until the block over them has its stands, and a block's stands
+-- stay until every chunk cell under it has its trees again. Chunks that will get full-detail trees get
+-- low-detail stand-ins first, so the forest is there at once instead of appearing chunk by chunk.
+local blocks: { [string]: FarCell } = {}
+local blockFar: { [string]: boolean } = {}
+local farScanKey: string? = nil
+local farMore = true
+local standCountSeen = 0
+local CH_SCAN = LOD3_IN * 4 + 3 -- chunk rings that can lie in a near block
+
+local function killCell(k: string)
+	local fc = farCells[k]
+	if fc then
+		if fc.Folder then
+			table.insert(treeKill, fc.Folder)
+		end
+		farCells[k] = nil
+	end
+end
+
+local function stepFar(body: any, budget: number, alt: number)
 	if not Flora or not Flora.LodReady or not farRoot then
 		return
 	end
 	local ci, cj = centreI :: number, centreJ :: number
-	if ci == farScanI and cj == farScanJ and not farMore then
+	if (Flora.StandCount or 0) ~= standCountSeen then
+		-- more stand meshes finished baking (the mesh budget was full earlier): redraw the far blocks
+		-- (each keeps its old content until the new one is built)
+		standCountSeen = Flora.StandCount or 0
+		for _, bc in pairs(blocks) do
+			bc.Level = -1
+		end
+		farMore = true
+	end
+	local altQ = math.floor(math.max(alt, 0) / 48)
+	local scanKey = ci .. "," .. cj .. "," .. altQ .. (if voxOn then "v" else "a")
+	if scanKey == farScanKey and not farMore then
 		return -- nothing changed since the last full pass
 	end
-	farScanI, farScanJ, farMore = ci, cj, false
+	farScanKey, farMore = scanKey, false
+	local altC = altQ * 48 / CHUNK
+	local altB = altQ * 48 / BLOCK
+	local cbi, cbj = ci // 4, cj // 4
 	local todo = {}
-	for di = -LOD2_RAD, LOD2_RAD do
-		for dj = -LOD2_RAD, LOD2_RAD do
+	-- 1. far blocks (with a little hysteresis so hovering at a boundary does not thrash)
+	table.clear(blockFar)
+	for dbi = -LOD3_RAD, LOD3_RAD do
+		for dbj = -LOD3_RAD, LOD3_RAD do
+			local r = math.max(math.abs(dbi), math.abs(dbj))
+			local k = key(cbi + dbi, cbj + dbj)
+			local bc = blocks[k]
+			local thr = if bc and bc.Level == 5 then LOD3_IN - 0.6 else LOD3_IN
+			local far = math.sqrt(r * r + altB * altB) >= thr
+			blockFar[k] = far
+			if far then
+				if not bc then
+					bc = { I = cbi + dbi, J = cbj + dbj, Level = -1, Folder = nil, Want = 5 }
+					blocks[k] = bc
+				end
+				if bc.Level ~= 5 then
+					table.insert(todo, { C = bc, W = 5, D = (dbi * dbi + dbj * dbj) * 16, B = true })
+				end
+			end
+		end
+	end
+	-- 2. chunk cells in the near blocks
+	local pending: { [string]: boolean } = {}
+	for di = -CH_SCAN, CH_SCAN do
+		for dj = -CH_SCAN, CH_SCAN do
+			local i, j = ci + di, cj + dj
+			local bk = key(i // 4, j // 4)
+			if blockFar[bk] ~= false then
+				continue
+			end
 			local ring = math.max(math.abs(di), math.abs(dj))
-			local want = farLevel(ring)
-			local k = key(ci + di, cj + dj)
+			local want
+			if voxOn and ring <= TREE_RAD then
+				want = 0
+			else
+				want = farLevel(math.sqrt(ring * ring + altC * altC))
+				if want == 0 then
+					want = 1
+				elseif want < 0 then
+					want = 3 -- past the old outer ring but not yet in a far block
+				end
+			end
+			local k = key(i, j)
 			local fc = farCells[k]
 			if want == 0 then
-				-- full detail here: drop the stand-ins once the chunk's own trees exist
+				local ch = chunks[k]
+				local built = ch ~= nil and ch.Built
 				if fc and fc.Folder then
-					local ch = chunks[k]
-					if ch and ch.Built then
+					if built then
+						-- full detail here: drop the stand-ins once the chunk's own trees exist
 						table.insert(treeKill, fc.Folder)
 						fc.Folder = nil
 						fc.Level = 0
 					else
 						farMore = true
+						pending[bk] = true
 					end
-				elseif fc then
-					fc.Level = 0
+				elseif built or (ch and ch.Trees) then
+					if fc then
+						fc.Level = 0
+					end
+				else
+					-- low-detail stand-ins until the chunk's own trees are built
+					farMore = true
+					pending[bk] = true
+					if not fc then
+						fc = { I = i, J = j, Level = -1, Folder = nil, Want = 1 }
+						farCells[k] = fc
+					end
+					if fc.Level ~= 1 then
+						table.insert(todo, { C = fc, W = 1, D = di * di + dj * dj - 0.5, Stand = true })
+					end
 				end
-			elseif want > 0 then
+			else
 				if not fc then
-					fc = { I = ci + di, J = cj + dj, Level = -1, Folder = nil, Want = want }
+					fc = { I = i, J = j, Level = -1, Folder = nil, Want = want }
 					farCells[k] = fc
 				end
 				if fc.Level ~= want then
 					table.insert(todo, { C = fc, W = want, D = di * di + dj * dj })
+					pending[bk] = true
 				end
 			end
 		end
 	end
-	-- cells now outside every ring
+	-- 3. hand-overs and cells / blocks now out of range
 	for k, fc in pairs(farCells) do
-		local ring = math.max(math.abs(fc.I - ci), math.abs(fc.J - cj))
-		if ring > LOD2_RAD then
-			if fc.Folder then
-				table.insert(treeKill, fc.Folder)
+		local far = blockFar[key(fc.I // 4, fc.J // 4)]
+		if far == nil then
+			killCell(k) -- past every ring
+		elseif far then
+			local bc = blocks[key(fc.I // 4, fc.J // 4)]
+			if not fc.Folder or (bc and bc.Level == 5) then
+				killCell(k)
+			else
+				farMore = true -- keep until the stands over it are built
 			end
-			farCells[k] = nil
+		elseif math.max(math.abs(fc.I - ci), math.abs(fc.J - cj)) > CH_SCAN then
+			killCell(k)
+		end
+	end
+	for k, bc in pairs(blocks) do
+		local far = blockFar[k]
+		if far == nil or (far == false and not pending[k]) then
+			if bc.Folder then
+				table.insert(treeKill, bc.Folder)
+			end
+			blocks[k] = nil
+		elseif far == false then
+			farMore = true -- near again: keep the stands until the chunk cells under it are in
 		end
 	end
 	if #todo == 0 then
@@ -1242,25 +1776,45 @@ local function stepFar(body: any, budget: number)
 	local t0 = os.clock()
 	for _, item in ipairs(todo) do
 		local fc = item.C
-		local ok, res = pcall(buildFar, body, fc, item.W)
+		local ok, res
+		if item.B then
+			ok, res = pcall(buildBlock, body, fc)
+		else
+			ok, res = pcall(buildFar, body, fc, item.W)
+		end
 		if fc.Folder then
 			table.insert(treeKill, fc.Folder)
 			fc.Folder = nil
 		end
 		if ok and res then
+			registerScaled(res, (workspace.CurrentCamera :: Camera).CFrame.Position)
+			-- perf: trees past ~900 studs (LOD2, thinned rings, stands) cast no shadows: at that range
+			-- their shadows are sub-pixel but each part still costs a shadow-map draw
+			if item.B or (item.W or 1) >= 2 then
+				for _, d in ipairs(res:GetDescendants()) do
+					if d:IsA("BasePart") then
+						d.CastShadow = false
+					end
+				end
+			end
 			res.Parent = farRoot
 			fc.Folder = res
-			-- a chunk just outside the full-detail ring keeps its trees for hysteresis; once the
-			-- low-detail copies are in, drop them (both at once drew every tree twice, overlapping)
-			local ch = chunks[key(fc.I, fc.J)]
-			if ch and ch.Trees then
-				table.insert(treeKill, ch.Trees)
-				ch.Trees = nil
+			if not item.B and not item.Stand then
+				-- a chunk just outside the full-detail ring keeps its trees for hysteresis; once the
+				-- low-detail copies are in, drop them (both at once drew every tree twice, overlapping)
+				local ch = chunks[key(fc.I, fc.J)]
+				if ch and ch.Trees then
+					table.insert(treeKill, ch.Trees)
+					ch.Trees = nil
+				end
 			end
 		elseif not ok then
 			warn("[VoxelTerrain] far forest: " .. tostring(res))
 		end
 		fc.Level = item.W
+		if item.B then
+			farMore = true -- next pass drops the chunk cells this block now covers
+		end
 		if os.clock() - t0 > budget then
 			farMore = true
 			break
@@ -1274,8 +1828,14 @@ local function clearFar()
 			table.insert(treeKill, fc.Folder)
 		end
 	end
+	for _, bc in pairs(blocks) do
+		if bc.Folder then
+			table.insert(treeKill, bc.Folder)
+		end
+	end
 	table.clear(farCells)
-	farScanI, farScanJ, farMore = nil, nil, true
+	table.clear(blocks)
+	farScanKey, farMore = nil, true
 end
 
 -- Boulders (terrain balls, half buried)
@@ -1451,7 +2011,7 @@ local function processTeardown()
 			return
 		end
 	end
-	if needFinalClear and not active then
+	if needFinalClear and not voxOn then
 		-- catch boulder voxels that poke past a chunk's region (cheap once the terrain is nearly empty)
 		needFinalClear = false
 		pcall(function()
@@ -1497,6 +2057,7 @@ local function deactivate()
 		end)
 	end
 	active = false
+	voxOn = false
 	activeBody = nil
 	activeCF = nil
 	centreI, centreJ = nil, nil
@@ -1504,6 +2065,29 @@ local function deactivate()
 	if propStreamer and propStreamer.SetSuppressed then
 		propStreamer.SetSuppressed(false)
 	end
+end
+
+-- Climbing past CLEAR_ALT: clear the voxel ground and the full-detail trees, keep the distant forest
+-- (stepFar re-levels it for the height). Spread over frames by the teardown queue.
+local function dropVoxels()
+	if not voxOn then
+		return
+	end
+	generation += 1
+	for _, ch in pairs(chunks) do
+		if ch.Trees then
+			table.insert(treeKill, ch.Trees)
+			ch.Trees = nil
+		end
+		if ch.Region then
+			table.insert(regionKill, ch.Region)
+			ch.Region = nil
+		end
+	end
+	table.clear(chunks)
+	needFinalClear = true
+	voxOn = false
+	stats.Loaded, stats.Pending = 0, 0
 end
 
 local function isLandable(body: any): boolean
@@ -1586,7 +2170,7 @@ local function step()
 	end
 	local camPos = cam.CFrame.Position
 	local body, rough = nearestBody(camPos)
-	if not body or rough > CLEAR_ALT + (body.MaxElevation or 0) then
+	if not body or rough > FOREST_ALT + (body.MaxElevation or 0) then
 		deactivate()
 		return
 	end
@@ -1607,12 +2191,14 @@ local function step()
 	local up = rel.Unit
 	local surfR = PM.SampleSurface(body, bodyCF:VectorToObjectSpace(up), false)
 	local alt = rel.Magnitude - surfR
-	if alt > CLEAR_ALT then
+	if alt > FOREST_ALT then
 		deactivate()
 		return
 	end
-	if not active and alt > ACTIVE_ALT then
-		return
+	-- voxel ground (and full-detail trees) only low down; the distant forest stays up to FOREST_ALT
+	local wantVox = if voxOn then alt <= CLEAR_ALT else alt <= ACTIVE_ALT
+	if voxOn and not wantVox then
+		dropVoxels()
 	end
 	local camSpeed = 0
 	if lastStepPos and now > lastStepClock then
@@ -1658,6 +2244,17 @@ local function step()
 		if propStreamer and propStreamer.SetSuppressed then
 			propStreamer.SetSuppressed(true)
 		end
+	end
+	if wantVox and not voxOn then
+		-- (re)entering the voxel band: finish pending air fills first, they would erase the new chunks
+		if #regionKill > 0 or needFinalClear then
+			table.clear(regionKill)
+			needFinalClear = false
+			pcall(function()
+				terrain:Clear()
+			end)
+		end
+		voxOn = true
 	end
 	local ci = math.floor(comp(camPos, axisH1) / CHUNK)
 	local cj = math.floor(comp(camPos, axisH2) / CHUNK)
@@ -1709,7 +2306,10 @@ local function step()
 			end
 		end
 	end
-	if tooFast then
+	if tooFast or not voxOn then
+		-- flying fast, or above the voxel band: only the distant forest is kept up to date
+		stats.Pending = 0
+		pcall(stepFar, body, FAR_BUDGET, alt)
 		return
 	end
 	-- build queue: nearest rings first
@@ -1736,7 +2336,7 @@ local function step()
 	local gen = generation
 	local t0 = os.clock()
 	-- distant forests: a little each frame while the ground loads, more once it is done
-	pcall(stepFar, body, if #todo == 0 then FAR_BUDGET else 0.0008)
+	pcall(stepFar, body, if #todo == 0 then FAR_BUDGET else 0.0008, alt)
 	for _, item in ipairs(todo) do
 		if generation ~= gen or not active then
 			return
@@ -1787,6 +2387,13 @@ function SphericalVoxelTerrainStreamer.Init(deps: { [string]: any }?)
 			pcall(mod.Init)
 		end
 	end
+	local ssMod = script.Parent:FindFirstChild("ScaledSpace")
+	if ssMod and ssMod:IsA("ModuleScript") then
+		local okS, mod = pcall(require, ssMod)
+		if okS then
+			SS = mod
+		end
+	end
 	local propMod = script.Parent:FindFirstChild("SurfacePropStreamer")
 	if propMod and propMod:IsA("ModuleScript") then
 		local okP, mod = pcall(require, propMod)
@@ -1826,9 +2433,24 @@ function SphericalVoxelTerrainStreamer.Init(deps: { [string]: any }?)
 		return r, oc, raw, bi, bodyCFOf(b)
 	end
 	probe.Parent = treeRoot
+	-- The far trees are copies scaled about the camera, like the far terrain tiles: place them in the
+	-- same render step as the tiles (Camera + 2, after every camera script) instead of on Heartbeat,
+	-- where they used the previous frame's camera and drifted off the ground while flying.
+	local lightingSvc = game:GetService("Lighting")
+	RunService:BindToRenderStep("VoxelFarScaledStep", Enum.RenderPriority.Camera.Value + 2, function()
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then return end
+		local ok, err = pcall(stepScaled)
+		if not ok then
+			warn("[VoxelTerrain] scaled step: " .. tostring(err))
+		end
+	end)
 	task.spawn(function()
 		while true do
 			RunService.Heartbeat:Wait()
+			if lightingSvc:GetAttribute("GalaxyMapOpen") then
+				task.wait(0.15)
+				continue
+			end
 			local ok, err = pcall(step)
 			if not ok then
 				warn("[VoxelTerrain] " .. tostring(err))

@@ -40,18 +40,27 @@ local NIGHT_ALPHA = 0.93
 local SKY_OPACITY = 10 -- (was 4: the daytime zenith let the starfield through, worse a few hundred studs up)
 local HORIZON_FLOOR = 0.3
 local SUN_WINDOW = 1.3 -- window radius in units of the star's angular radius
-local SUN_WINDOW_DEPTH = 0.8
+local SUN_WINDOW_DEPTH = 0 -- the star renderer now draws the disc and aureole in front of the dome (was 0.8)
 local HORIZON_BAND = 0.08 -- radians above the geometric horizon
 local BAND_SEGMENTS = 64
 local BAND_RADIUS = 2650 -- behind TERRAIN_MAX (2500) and the in-atmosphere star (2560), in front of the starfield
 local BAND_TOP = 0.14 -- backdrop reaches this far above the horizon (radians), past HORIZON_BAND
 local BAND_GAMMA = 0.85
 local BAND_BRIGHTNESS = 1.8
-local SCALE_HEIGHTS = 4 -- atmosphere top = this many Rayleigh scale heights
+local SCALE_HEIGHTS = 3 -- atmosphere top = this many Rayleigh scale heights (was 4: hills a few hundred studs
+-- up stood above most of the air, so even a low sun lit a blue-white sky around itself)
 -- (was 9: the sky went near-black by ~400 studs, i.e. inside the cloud layer. The extinction
 -- coefficients are divided by the scale height, so the ground-level sky is unchanged; the air just
 -- thins more gently with height and the limb seen from orbit is a little softer.)
-local MIE_H_RATIO = 0.22
+local MIE_H_RATIO = 0.3
+-- Sunlight path length: game planets are far smaller relative to their air than real ones (R/H ~ 50
+-- instead of ~800), so a low sun crossed far too little air and sunsets stayed blue-white. The sun's
+-- optical depth uses an effective R/H this many times larger: an Earth-like ~25-40 airmasses at the
+-- horizon, golden light and amber horizons, still per planet from its own scattering colours.
+local SUN_PATH_X = 10
+-- Sky brightness is kept relative to the brightest part of the sky (share below), so the zenith turns
+-- deeper blue and the sky dims at dusk instead of every direction being normalised to the same glow.
+local SKY_REL = 0.3
 local PI = math.pi
 local PHASE_R_K = 3 / (16 * PI)
 
@@ -159,8 +168,8 @@ local function integrate(A: any, d: number, dx: number, dy: number, dz: number, 
 		odR += dR * 0.5
 		odM += dM * 0.5
 		local mu = (px * sx + pz * sz) / r
-		local tauR = odR + HR * chapman(XR, h / HR, mu)
-		local tauM = odM + HM * chapman(XM, h / HM, mu)
+		local tauR = odR + HR * chapman(XR * SUN_PATH_X, h / HR, mu)
+		local tauM = odM + HM * chapman(XM * SUN_PATH_X, h / HM, mu)
 		local T1 = exp(-eR1 * tauR - eM1 * tauM)
 		local T2 = exp(-eR2 * tauR - eM2 * tauM)
 		local T3 = exp(-eR3 * tauR - eM3 * tauM)
@@ -190,8 +199,8 @@ end
 
 -- Transmittance of direct starlight reaching altitude h with sun zenith cosine mu
 local function sunTransmittance(A: any, h: number, mu: number): (number, number, number)
-	local tauR = A.HR * chapman(A.XR, h / A.HR, mu)
-	local tauM = A.HM * chapman(A.XM, h / A.HM, mu)
+	local tauR = A.HR * chapman(A.XR * SUN_PATH_X, h / A.HR, mu)
+	local tauM = A.HM * chapman(A.XM * SUN_PATH_X, h / A.HM, mu)
 	local bR, bM, bA = A.bR, A.bM, A.bA
 	return exp(-(bR[1] + bA[1]) * tauR - bM[1] * 1.1 * tauM),
 		exp(-(bR[2] + bA[2]) * tauR - bM[2] * 1.1 * tauM),
@@ -456,7 +465,34 @@ local function ringAngles(thG: number, thMax: number): { number }
 	return out
 end
 
+-- Live weather (WeatherController): an overcast turns the sky a flat grey (darker under rain cloud)
+local wxBodyId: string? = nil
+local wxOvercast = 0
+local wxDark = 0
+function M.SetWeather(bodyId: string?, overcast: number, dark: number)
+	wxBodyId = bodyId
+	wxOvercast = if bodyId then clamp(overcast, 0, 1) else 0
+	wxDark = if bodyId then clamp(dark, 0, 1) else 0
+end
+local function weatherFor(body: any): (number, number)
+	if body and body.Id == wxBodyId then
+		return wxOvercast, wxDark
+	end
+	return 0, 0
+end
+local function overcastGrey(col: Color3, k: number, dark: number, cap: number): Color3
+	if k < 0.002 then
+		return col
+	end
+	local lum = col.R * 0.3 + col.G * 0.59 + col.B * 0.11
+	-- the sun's glow spreads into an even, dull grey; rain cloud is darker and a little blue
+	local g = math.min(lum, cap) * (1 - 0.6 * dark)
+	return col:Lerp(Color3.new(g * 0.98, g, g * 1.04), k)
+end
+
 local function updateDomeGeometryAndColors(dome: any, body: any, A: any, d: number, cosA: number, sinA: number, flux: number, sunAng: number?)
+	local ovK, ovDark = weatherFor(body)
+	dome.LastOv = ovK
 	local thG = math.asin(clamp(A.Rg / d, 0, 1))
 	local thMax = if d > A.Rt then math.asin(clamp(A.Rt / d, 0, 1)) else PI
 	local rings = ringAngles(thG, thMax)
@@ -471,9 +507,21 @@ local function updateDomeGeometryAndColors(dome: any, body: any, A: any, d: numb
 		sinPhi[j + 1] = math.sin(phi)
 	end
 	local inside = d < A.Rt
+	-- brightest sky value of the previous update (one update behind is invisible: the sun moves slowly)
+	local relRef = if inside then (dome.MRef or 0) * SKY_REL else 0
+	local newRef = 0
 	local function shade(Lr: number, Lg: number, Lb: number, Tv: number, hitG: boolean?, hf: number): (Color3, number)
 		local kk = if inside then k else k * OUTER_EXPOSURE
 		local cr, cg, cb = tone(Lr, kk), tone(Lg, kk), tone(Lb, kk)
+		if inside and not hitG then
+			-- sky: tone the brightness only and keep the hue, so the bright glow round a low sun stays
+			-- gold/orange instead of every channel saturating to pale white
+			local lm = max(Lr, Lg, Lb)
+			if lm > 0 then
+				local t = tone(lm, kk) / lm
+				cr, cg, cb = Lr * t, Lg * t, Lb * t
+			end
+		end
 		local m = max(cr, cg, cb)
 		-- Over the ground the overlay must be inscatter + T*ground: alpha is the real extinction and
 		-- the (Neon-amplified) inscatter is scaled down to sit on top of lit terrain, not replace it.
@@ -486,7 +534,8 @@ local function updateDomeGeometryAndColors(dome: any, body: any, A: any, d: numb
 			end
 			-- normalise bright haze only: dim haze (near the terminator) must stay dim, not saturate
 			local s = GROUND_GAIN / max(m, 0.25)
-			return Color3.new(min(cr * s, 1) ^ COLOR_GAMMA, min(cg * s, 1) ^ COLOR_GAMMA, min(cb * s, 1) ^ COLOR_GAMMA), a
+			local gc = Color3.new(min(cr * s, 1) ^ COLOR_GAMMA, min(cg * s, 1) ^ COLOR_GAMMA, min(cb * s, 1) ^ COLOR_GAMMA)
+			return overcastGrey(gc, ovK * 0.8, ovDark, 1), a
 		end
 		local gain = NEON_GAIN
 		if not inside then
@@ -504,9 +553,18 @@ local function updateDomeGeometryAndColors(dome: any, body: any, A: any, d: numb
 		if a < 0.004 then
 			return Color3.new(0, 0, 0), 0
 		end
-		local s = gain / max(1 - Tv, m, 0.004)
+		if m > newRef then
+			newRef = m
+		end
+		local s = gain / max(1 - Tv, m, relRef, 0.004)
 		-- vertex colours are linear: encode so the tone-mapped value is what reaches the screen
-		return Color3.new(min(cr * s, 1) ^ COLOR_GAMMA, min(cg * s, 1) ^ COLOR_GAMMA, min(cb * s, 1) ^ COLOR_GAMMA), a
+		local sc = Color3.new(min(cr * s, 1) ^ COLOR_GAMMA, min(cg * s, 1) ^ COLOR_GAMMA, min(cb * s, 1) ^ COLOR_GAMMA)
+		if ovK > 0.002 then
+			-- overcast: a solid grey ceiling (no stars through it, no blue)
+			sc = overcastGrey(sc, ovK, ovDark, 0.62)
+			a += (1 - a) * ovK * 0.97
+		end
+		return sc, a
 	end
 	for ri = 1, NR do
 		local th = rings[ri]
@@ -526,7 +584,8 @@ local function updateDomeGeometryAndColors(dome: any, body: any, A: any, d: numb
 				local cosS = clamp(dx * sinA + dz * cosA, -1, 1)
 				if cosS > 0.9 then
 					local ang = math.acos(cosS)
-					local hw = max(sunAng * SUN_WINDOW, 0.04)
+					-- only as wide as the disc: a wider window showed the dark sky behind as a blue smudge
+					local hw = max(sunAng * SUN_WINDOW, 0.012)
 					a *= 1 - SUN_WINDOW_DEPTH * math.exp(-(ang / hw) ^ 2)
 				end
 			end
@@ -559,7 +618,8 @@ local function updateDomeGeometryAndColors(dome: any, body: any, A: any, d: numb
 		end
 	end
 	local Lr, Lg, Lb, Tv, hitP = integrate(A, d, 0, 0, -1, sinA, cosA, sr, sg, sb)
-	local pc, pa = shade(Lr, Lg, Lb, Tv, hitP)
+	local pc, pa = shade(Lr, Lg, Lb, Tv, hitP, 1)
+	dome.MRef = if inside then newRef else nil
 	domeSetVertex(dome, 0, nil, pc, pa)
 
 	-- Horizon backdrop colours (behind distant terrain, see updateBackdrop)
@@ -576,7 +636,7 @@ local function updateDomeGeometryAndColors(dome: any, body: any, A: any, d: numb
 				-- brightness-normalised (the thin air's long horizontal path is optically thick, so
 				-- normalising by extinction made the band read as a dark stripe); dim skies stay dim
 				local s = NEON_GAIN * 1.35 / max(max(cr, cg, cb), 0.18)
-				pair[q] = Color3.new(min(cr * s, 1) ^ BAND_GAMMA, min(cg * s, 1) ^ BAND_GAMMA, min(cb * s, 1) ^ BAND_GAMMA)
+				pair[q] = overcastGrey(Color3.new(min(cr * s, 1) ^ BAND_GAMMA, min(cg * s, 1) ^ BAND_GAMMA, min(cb * s, 1) ^ BAND_GAMMA), ovK, ovDark, 0.62)
 			end
 			band[kq] = pair
 		end
@@ -693,7 +753,12 @@ local function updateBackdrop(dome: any?, camPos: Vector3, xAxis: Vector3?, yAxi
 	backdropLastKey = key
 	backdropLastThG = thG
 	backdropLastBand = dome.Band
-	local th0, th1 = thG - 0.04, thG + BAND_TOP
+	-- Near the ground the ring reaches a little under the horizon to fill gaps beneath far mountains.
+	-- From higher up the visible sea and land run right out to the horizon, so the ring starts at the
+	-- horizon there (it used to cover the far sea in a flat pale stripe seen from the air).
+	local dip = PI * 0.5 - thG
+	local below = 0.04 * math.clamp(1 - (dip - 0.06) / 0.06, 0, 1)
+	local th0, th1 = thG - below, thG + BAND_TOP
 	local thc = (th0 + th1) * 0.5
 	local height = BAND_RADIUS * (th1 - th0) * 1.02
 	local width = 2 * BAND_RADIUS * math.tan(PI / BAND_SEGMENTS) * 1.04
@@ -828,6 +893,7 @@ local function step()
 						or math.abs(d - dome.LastD) > d * 0.0025 + 0.5
 						or math.abs(cosA - dome.LastCosA) > 0.0015
 						or math.abs(flux - dome.LastFlux) > 0.01
+						or math.abs((weatherFor(body)) - (dome.LastOv or 0)) > 0.02
 					if need and (not didHeavy or dome.BodyId ~= body.Id) and (now - dome.LastT) > 0.04 then
 						local sunAng = if star and star.RadiusStuds
 							then math.asin(clamp(star.RadiusStuds / math.max((starCenter - camPos).Magnitude, 1), 0, 0.9))
@@ -939,7 +1005,9 @@ function M.Init(deps: any)
 	M.StarRenderer = deps.StarRenderer
 	buildBackdrop()
 	ensureDomes()
+	local lightingSvc = game:GetService("Lighting")
 	RunService:BindToRenderStep("AtmosphereScatterStep", Enum.RenderPriority.Camera.Value + 5, function()
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then return end
 		local ok, err = pcall(step)
 		if not ok then
 			warn("[AtmosphereScatter] " .. tostring(err))

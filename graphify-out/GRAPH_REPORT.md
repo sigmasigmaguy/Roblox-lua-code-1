@@ -1,22 +1,22 @@
 # Graph Report - space-game-test  (2026-12-14)
 
 ## Corpus Check
-- 43 files · ~170,035 words
+- 45 files · ~193,380 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 2 file(s) not represented in the graph (top: (none) 2)
 
 ## Summary
-- 582 nodes · 1082 edges · 34 communities (26 shown, 8 thin omitted)
-- Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 42 edges (avg confidence: 0.85)
+- 614 nodes · 1129 edges · 33 communities (26 shown, 7 thin omitted)
+- Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 61 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `80f0106f`
+- Built from commit: `4f5d9b44`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
-- Voxel Terrain Streaming
+- SphericalVoxelTerrainStreamer.luau
 - Client Boot & System Registry
 - Planet Quadtree LOD Renderer
 - Floating Origin & Reference Frame
@@ -28,8 +28,8 @@
 - Procedural Flora Library
 - Ocean Wave Renderer
 - Spherical Gravity & Locomotion
-- Camera Optics & Lens Effects
-- Star & Corona Renderer
+- GalaxyMapController.luau
+- clamp01
 - Procedural Audio Controller
 - Planet & POI Builder Tools
 - Asteroid Belt Renderer
@@ -40,49 +40,49 @@
 - Boot & Loading Screen
 - Deep Space Lighting & Atmosphere
 - Spherical Camera & Foliage Fade
-- Celestial Mesh & Albedo Factory
+- WeatherController.luau
 - Starship Model Builder
 
 ## God Nodes (most connected - your core abstractions)
-1. `SolarSystemService.Init()` - 17 edges
-2. `step()` - 14 edges
-3. `buildFlora()` - 11 edges
-4. `step()` - 10 edges
-5. `ShipService.HandleTakeoff()` - 10 edges
-6. `buildUI()` - 9 edges
-7. `buildTrees()` - 9 edges
+1. `clamp01()` - 22 edges
+2. `SolarSystemService.Init()` - 17 edges
+3. `step()` - 13 edges
+4. `buildUI()` - 12 edges
+5. `stepOptics()` - 11 edges
+6. `ShipService.HandleTakeoff()` - 10 edges
+7. `buildUI()` - 9 edges
 8. `SolarSystemService.RegenerateSystem()` - 9 edges
-9. `stepOptics()` - 9 edges
-10. `buildAllPOIs()` - 9 edges
+9. `buildAllPOIs()` - 9 edges
+10. `AsteroidBeltRenderer.Init()` - 9 edges
 
 ## Surprising Connections (you probably didn't know these)
+- `smoothstep()` --calls--> `clamp01()`  [INFERRED]
+  src/ReplicatedStorage/Client/CloudRenderer.luau → src/ReplicatedStorage/Client/CelestialMeshFactory.luau
 - `computePOILocalCF()` --calls--> `SphericalPlanetMath.GetTangentBasis()`  [INFERRED]
   src/ServerScriptService/Services/SolarSystemService.luau → src/ReplicatedStorage/Shared/SphericalPlanetMath.luau
-- `buildPatchTexture()` --calls--> `smoothstep()`  [INFERRED]
-  src/ReplicatedStorage/Client/PlanetQuadtreeRenderer.luau → src/ReplicatedStorage/Client/StarRenderer.luau
+- `buildPatchTexture()` --calls--> `clamp01()`  [INFERRED]
+  src/ReplicatedStorage/Client/PlanetQuadtreeRenderer.luau → src/ReplicatedStorage/Client/CelestialMeshFactory.luau
 - `renderStep()` --calls--> `ScaledSpace.Place()`  [INFERRED]
   src/ReplicatedStorage/Client/PlanetQuadtreeRenderer.luau → src/ReplicatedStorage/Client/ScaledSpace.luau
-- `syncWorldObjectsToOrbits()` --calls--> `PlanetRegistry.GetPlanet()`  [INFERRED]
-  src/ServerScriptService/Services/SolarSystemService.luau → src/ReplicatedStorage/Shared/PlanetRegistry.luau
-- `onPlayerAdded()` --calls--> `SolarSystemService.OnPlayerAdded()`  [INFERRED]
-  src/ServerScriptService/ServerMain.server.luau → src/ServerScriptService/Services/SolarSystemService.luau
+- `normalizeChromaticity()` --calls--> `clamp01()`  [INFERRED]
+  src/ReplicatedStorage/Client/StarRenderer.luau → src/ReplicatedStorage/Client/CelestialMeshFactory.luau
 
 ## Import Cycles
 - None detected.
 
-## Communities (34 total, 8 thin omitted)
+## Communities (33 total, 7 thin omitted)
 
-### Community 0 - "Voxel Terrain Streaming"
-Cohesion: 0.10
-Nodes (42): applyPalette(), baseFrame(), bodyCFOf(), broadleaf(), buildFar(), buildFlora(), buildTrees(), chooseAxis() (+34 more)
+### Community 0 - "SphericalVoxelTerrainStreamer.luau"
+Cohesion: 0.12
+Nodes (21): applyPalette(), baseFrame(), blocked(), bodyCFOf(), broadleaf(), buildTrees(), conifer(), ensureCone() (+13 more)
 
 ### Community 1 - "Client Boot & System Registry"
-Cohesion: 0.10
+Cohesion: 0.12
 Nodes (28): syncInitialSystemFromAttributes(), applyGeneratedSystem(), PlanetRegistry.EvaluateFrame(), PlanetRegistry.GetBody(), PlanetRegistry.GetNearestBody(), PlanetRegistry.GetNearestPlanet(), PlanetRegistry.GetPlanet(), PlanetRegistry.RegenerateSystem() (+20 more)
 
 ### Community 2 - "Planet Quadtree LOD Renderer"
-Cohesion: 0.10
-Nodes (33): bakePatch(), bakeWorker(), buildPatchTexture(), chooseQuadBody(), clearBodyRigs(), clearQuadtreeFor(), desiredTexRes(), emitNode() (+25 more)
+Cohesion: 0.08
+Nodes (35): getStarData(), smoothstep(), bakePatch(), bakeWorker(), buildPatchTexture(), chooseQuadBody(), clearBodyRigs(), clearQuadtreeFor() (+27 more)
 
 ### Community 3 - "Floating Origin & Reference Frame"
 Cohesion: 0.09
@@ -113,20 +113,20 @@ Cohesion: 0.14
 Nodes (18): bake(), buildBasalt(), buildGroup(), buildOne(), finishLod(), FloraLibrary.Init(), FloraLibrary.Place(), FloraLibrary.PlaceLod() (+10 more)
 
 ### Community 10 - "Ocean Wave Renderer"
-Cohesion: 0.16
-Nodes (21): bodyCFOf(), buildWaves(), depthAt(), depthCell(), dkey(), gravityVisual(), hideSheet(), M.Init() (+13 more)
+Cohesion: 0.12
+Nodes (26): bodyCFOf(), buildWaves(), depthAt(), depthCell(), dkey(), downwashDimple(), gravityVisual(), hideSheet() (+18 more)
 
 ### Community 11 - "Spherical Gravity & Locomotion"
 Cohesion: 0.15
 Nodes (12): applyRigidFrameTransport(), clampAboveTerrainSurface(), findAnimId(), getCharacterMass(), getOcean(), isPaused(), loadTrack(), selectGravityBody() (+4 more)
 
-### Community 12 - "Camera Optics & Lens Effects"
-Cohesion: 0.24
-Nodes (16): bakeBokehTexture(), bakeGlareTexture(), bakeStreakTexture(), createEdgeGradientFrame(), createFallbackDisc(), createOpticalImageLayer(), ensureOpticsInstances(), hideAllOverlays() (+8 more)
-
-### Community 13 - "Star & Corona Renderer"
+### Community 12 - "GalaxyMapController.luau"
 Cohesion: 0.16
-Nodes (15): bakeAtmoGlareTexture(), buildStarRig(), clearStarRig(), computeBillboardBasis(), createAnchorPart(), fadeBodiesNearSun(), lerpNum(), rebuildCoronaTexture() (+7 more)
+Nodes (17): addCorner(), addStroke(), buildHeroPools(), buildUI(), ensureBakedSprites(), formatTemp(), GalaxyMapController.Close(), GalaxyMapController.Init() (+9 more)
+
+### Community 13 - "clamp01"
+Cohesion: 0.09
+Nodes (40): bakeBokehTexture(), bakeGlareTexture(), bakeStreakTexture(), createEdgeGradientFrame(), createFallbackDisc(), createOpticalImageLayer(), ensureOpticsInstances(), hideAllOverlays() (+32 more)
 
 ### Community 14 - "Procedural Audio Controller"
 Cohesion: 0.15
@@ -141,12 +141,12 @@ Cohesion: 0.25
 Nodes (13): AsteroidBeltRenderer.Init(), AsteroidBeltRenderer.RebuildForNewSystem(), AsteroidBeltRenderer.SetEnabled(), computePerifocalBasis(), ensurePoolAllocated(), evaluateAsteroidWorldPos(), generateBeltCatalogue(), getCurrentSimTime() (+5 more)
 
 ### Community 17 - "Atmospheric Sky Dome Renderer"
-Cohesion: 0.21
-Nodes (11): buildBackdrop(), buildDome(), domeSetVertex(), ensureDomes(), M.Init(), M.Prebuild(), placeDome(), ringAngles() (+3 more)
+Cohesion: 0.18
+Nodes (13): buildBackdrop(), buildDome(), domeSetVertex(), ensureDomes(), M.Init(), M.Prebuild(), overcastGrey(), placeDome() (+5 more)
 
 ### Community 18 - "Surface Prop Streaming"
-Cohesion: 0.28
-Nodes (14): applyWorldTransform(), findNearestLandableBody(), getBodyWorldCF(), hash3(), isLandableSphericalBody(), parkAll(), stepProps(), stylePropSlot() (+6 more)
+Cohesion: 0.23
+Nodes (16): applyWorldTransform(), findNearestLandableBody(), getBodyWorldCF(), hash3(), isLandableSphericalBody(), parkAll(), shadeCol(), stepProps() (+8 more)
 
 ### Community 19 - "System Architecture Documentation"
 Cohesion: 0.23
@@ -168,9 +168,9 @@ Nodes (6): applyProceduralDeepSpaceSkybox(), ensureLightingInstances(), fallback
 Cohesion: 0.40
 Nodes (8): buildBasisFromUp(), clearFoliageFade(), foliageCentre(), fromToRotation(), gatherFoliage(), SphericalCameraController.Init(), stepCamera(), updateFoliageFade()
 
-### Community 24 - "Celestial Mesh & Albedo Factory"
-Cohesion: 0.44
-Nodes (7): buildOctantDisplacedGlobe(), buildPlanetAlbedoMap(), buildSingleDisplacedGlobe(), CelestialMeshFactory.BuildPlanetAlbedoAsync(), CelestialMeshFactory.CreateAsteroidArchetypes(), clamp01(), safeRequireShared()
+### Community 24 - "WeatherController.luau"
+Cohesion: 0.23
+Nodes (10): boltPoints(), build(), drawBolt(), emitter(), fogColour(), makePart(), sample(), smoothstep() (+2 more)
 
 ### Community 25 - "Starship Model Builder"
 Cohesion: 0.60
@@ -178,23 +178,23 @@ Nodes (5): createMFDGui(), createRigidWeld(), makePart(), makePivot(), makeScree
 
 ## Knowledge Gaps
 - **2 isolated node(s):** `Graphify Knowledge Graph Outputs`, `Vanguard MK-II Starship`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 119 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **8 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 129 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **7 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `onPlayerAdded()` connect `Server Starship Management` to `Server Boot & Discovery Services`, `Client Boot & System Registry`?**
-  _High betweenness centrality (0.033) - this node is a cross-community bridge._
-- **Are the 4 inferred relationships involving `SolarSystemService.Init()` (e.g. with `PlanetRegistry.GetBody()` and `PlanetRegistry.RegenerateSystem()`) actually correct?**
-  _`SolarSystemService.Init()` has 4 INFERRED edges - model-reasoned connections that need verification._
+  _High betweenness centrality (0.037) - this node is a cross-community bridge._
+- **Are the 17 inferred relationships involving `clamp01()` (e.g. with `bakeBokehTexture()` and `bakeGlareTexture()`) actually correct?**
+  _`clamp01()` has 17 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `Graphify Knowledge Graph Outputs`, `Vanguard MK-II Starship` to the rest of the system?**
   _2 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `Voxel Terrain Streaming` be split into smaller, more focused modules?**
-  _Cohesion score 0.09805735430157261 - nodes in this community are weakly interconnected._
-- **Why does `SolarSystemService.OnPlayerAdded()` connect `Client Boot & System Registry` to `Server Starship Management`?**
-  _High betweenness centrality (0.017) - this node is a cross-community bridge._
+- **Should `SphericalVoxelTerrainStreamer.luau` be split into smaller, more focused modules?**
+  _Cohesion score 0.12433862433862433 - nodes in this community are weakly interconnected._
+- **Why does `syncInitialSystemFromAttributes()` connect `Client Boot & System Registry` to `GalaxyMapController.luau`?**
+  _High betweenness centrality (0.023) - this node is a cross-community bridge._
+- **Are the 4 inferred relationships involving `SolarSystemService.Init()` (e.g. with `PlanetRegistry.GetBody()` and `PlanetRegistry.RegenerateSystem()`) actually correct?**
+  _`SolarSystemService.Init()` has 4 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Client Boot & System Registry` be split into smaller, more focused modules?**
-  _Cohesion score 0.10104529616724739 - nodes in this community are weakly interconnected._
-- **Should `Planet Quadtree LOD Renderer` be split into smaller, more focused modules?**
-  _Cohesion score 0.1021021021021021 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.11806543385490754 - nodes in this community are weakly interconnected._

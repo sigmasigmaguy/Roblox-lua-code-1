@@ -1,4 +1,5 @@
 --!strict
+--!native
 -- CloudRenderer.luau
 -- Dual-layer procedural EditableImage (256x128 RGBA) Coriolis weather bands & spiraling storm cyclones.
 -- Features:
@@ -20,10 +21,20 @@ local PARK_CF = CFrame.new(0, -90000, 0)
 -- Close-range detail: the nearest cloudy planet gets a 1024x512 texture (EditableImage max width 1024),
 -- upsampled from the global 256x128 pattern with domain warp + fine fBm so edges turn wispy instead of blocky.
 -- Built in the background with a per-frame time budget; only one planet holds it at a time.
-local HI_W = 1024
-local HI_H = 512
+-- The nearest cloudy planet's low deck is drawn as two half-spheres, each with its own 1024x1024
+-- texture (2048x1024 over the globe: ~50 studs per texel on a 16k planet), so the clouds you see
+-- from orbit are the individual clouds you later fly through. The two images and meshes are
+-- reserved at start-up, before the terrain streamers fill the shared EditableImage budget
+-- (allocating them on approach used to fail and left the blurry 256x128 map up for good).
+-- 768 (was 1024): two 1024 images took 8 MB of the shared EditableImage budget, which left the
+-- terrain tiles below untextured (flat dark green) in exactly the high view; 768 frees ~3.7 MB.
+local HEMI_T = 768
 local HI_ENTER_ALT = 3.0 -- upgrade when altitude < R * this
-local HI_FRAME_BUDGET = 0.005
+local HI_FRAME_BUDGET = 0.006
+-- (smaller while near the ground, where the terrain streamers need the frame time)
+local hiBudget = 0.0025
+local hiEIs: { EditableImage } = {}
+local hemiProtos: { MeshPart } = {}
 
 type CloudLayer = {
 	Parts: { BasePart },
@@ -37,7 +48,9 @@ type CloudLayer = {
 	BaseAlphaScale: number,
 	MinTransparency: number,
 	Low: any?,
-	HiEI: EditableImage?,
+	HiParts: { BasePart }?, -- the two half-spheres (nearest planet only)
+	HiLocalCFs: { CFrame }?,
+	HiOn: boolean?,
 }
 
 type PlanetCloudRig = {
@@ -64,6 +77,17 @@ local mistEmitter: ParticleEmitter? = nil
 local scaledSpace: any = nil
 local quadRenderer: any = nil
 local cloudField: any = nil -- VolumetricCloudField: churning 3D cumulus near the camera
+-- Earth-like worlds: live weather (WeatherSystem). Their low layer drifts with server time so the
+-- clouds and the weather they carry stay together (and are the same on every client).
+local weatherSys: any = nil
+do
+	local ok, m = pcall(function()
+		return require(game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("WeatherSystem", 10) :: ModuleScript)
+	end)
+	if ok then
+		weatherSys = m
+	end
+end
 
 -- Altitude hand-off between the near volumetric field and the orbital shell (studs above surface)
 local FIELD_MAX_ALT = 4500
@@ -264,7 +288,7 @@ local function buildMidGrid(low: any, layerIdx: number, coverage: number, token:
 			local dd, st = sampleCloudPattern(Vector3.new(sinT * math.cos(phi), cosT, sinT * math.sin(phi)), low.Seed, layerIdx, coverage)
 			buffer.writef32(dens, (iy * MID_W + ix) * 4, dd)
 			buffer.writef32(storm, (iy * MID_W + ix) * 4, st)
-			if os.clock() - t0 > HI_FRAME_BUDGET then
+			if os.clock() - t0 > hiBudget then
 				task.wait()
 				if token ~= hiToken then return nil, nil end
 				t0 = os.clock()
@@ -272,6 +296,12 @@ local function buildMidGrid(low: any, layerIdx: number, coverage: number, token:
 		end
 	end
 	return dens, storm
+end
+
+-- One cumulus tower seen from above (alpha at tangent offset px, pz from its centre).
+local function cuBlob(px: number, pz: number, W: number, dens: number, wob: number): number
+	local rr = math.sqrt(px * px + pz * pz)
+	return (1 - smoothstep(0.2, 1, rr / (W * 0.5) * (1 + 0.45 * wob))) * (0.55 + 0.4 * math.min(1, dens * 2.5))
 end
 
 -- One cloud of the shared weather map, seen from above: alpha at tangent offset (px, pz) studs.
@@ -282,8 +312,8 @@ local function blobAlpha(e: any, px: number, pz: number, wob: number): number
 		local along = px * cs + pz * sn
 		local across = -px * sn + pz * cs
 		if form == 6 then
-			local r = math.sqrt((along / (W * 0.55)) ^ 2 + (across / (W * 0.07)) ^ 2) * (1 + 0.3 * wob)
-			return (1 - smoothstep(0.35, 1, r)) * 0.42
+			local r = math.sqrt((along / (W * 0.55)) ^ 2 + (across / (W * 0.13)) ^ 2) * (1 + 0.3 * wob)
+			return (1 - smoothstep(0.2, 1, r)) * 0.2
 		end
 		local r = math.sqrt((along / (W * 0.5)) ^ 2 + (across / (W * 0.22)) ^ 2) * (1 + 0.25 * wob)
 		return (1 - smoothstep(0.5, 1, r)) * 0.6
@@ -296,103 +326,178 @@ local function blobAlpha(e: any, px: number, pz: number, wob: number): number
 	elseif form == 4 then
 		return (1 - smoothstep(0.2, 1, rr / (W * 0.65) * (1 + 0.3 * wob))) * 0.55
 	end
-	-- cumulus: soft lumpy edge, small ones thinner
-	return (1 - smoothstep(0.2, 1, rr / (W * 0.5) * (1 + 0.45 * wob))) * (0.55 + 0.4 * math.min(1, e.Dens * 2.5))
+	-- cumulus: main tower plus its satellite turrets (same layout as the near field)
+	local a = cuBlob(px, pz, W, e.Dens, wob)
+	local subs = e.Subs
+	if subs then
+		for _, s in ipairs(subs) do
+			local b = cuBlob(px - s.X, pz - s.Z, W * s.S, e.Dens * 0.8, wob)
+			if b > a then
+				a = b
+			end
+		end
+	end
+	return a
 end
 
--- Hi-res pixels for one layer, yielding to keep the frame budget. Returns nil if cancelled.
--- With a weather map (cat), every cloud of the near field is painted where it is, so the clouds
--- seen from orbit are the clouds you meet on the ground; the broad pattern stays as a faint veil.
-local function buildHiResBuffer(low: any, mid: any, layerIdx: number, token: number, cat: any?): buffer?
-	local cells = if cat then cat.Cells else nil
-	local N = if cat then cat.N else 0
-	local deckR = if cat then cat.DeckR else 0
-	local buf = buffer.create(HI_W * HI_H * 4)
-	local s = (low.Seed or 0) * 0.37 + layerIdx * 11.1
-	local detailAmp = if layerIdx == 1 then 0.34 else 0.40
-	local t0 = os.clock()
-	for hy = 0, HI_H - 1 do
-		local v = (hy + 0.5) / HI_H
-		local theta = v * math.pi
-		local sinT = math.sin(theta)
-		local cosT = math.cos(theta)
-		for hx = 0, HI_W - 1 do
-			local u = hx / HI_W
-			local phi = u * math.pi * 2
-			local x = sinT * math.cos(phi)
-			local y = cosT
-			local z = sinT * math.sin(phi)
-			-- domain warp (in low-res texels) breaks up the bilinear blocks
-			local wx = math.noise(x * 24 + s, y * 24, z * 24 + 3.3) * 1.8
-			local wy = math.noise(x * 24 + 9.1, y * 24 + s, z * 24) * 1.2
-			local fx = u * MID_W + wx
-			local fy = v * MID_H - 0.5 + wy
-			local base = sampleLow(mid.Dens, fx, fy)
-			local storm = sampleLow(mid.Storm, fx, fy)
-			-- fine fBm, strongest on cloud edges, a little inside for texture
-			local f1 = math.noise(x * 42 + s, y * 42, z * 42)
-			local f2 = math.noise(x * 96, y * 96 + s, z * 96)
-			local f3 = math.noise(x * 170 + s * 0.5, y * 170, z * 170 + s)
-			local det = f1 * 0.55 + f2 * 0.30 + f3 * 0.15
-			local edge = 0.30 + 2.8 * base * (1 - base)
-			local d = smoothstep(0.16, 0.84, base + det * detailAmp * edge)
-			-- cumulus-like texture inside the decks: puffy brightness and thickness variation
-			local puff = f1 * 0.5 + f2 * 0.35 + f3 * 0.25
-			local alpha = clamp01(d * low.MaxAlpha * (0.86 + 0.22 * puff))
-			local bright = 0.80 + 0.18 * d - 0.12 * storm + puff * 0.16 * d
-			if cells then
-				local ax, ay, az = math.abs(x), math.abs(y), math.abs(z)
-				local fi, a, b
-				if ax >= ay and ax >= az then
-					fi = if x > 0 then 1 else 2
-					a, b = z / ax, y / ax
-				elseif ay >= az then
-					fi = if y > 0 then 3 else 4
-					a, b = x / ay, z / ay
-				else
-					fi = if z > 0 then 5 else 6
-					a, b = x / az, y / az
+-- How far (studs) a weather-map cloud's top-view footprint can reach from its centre.
+local function splatRadius(e: any): number
+	local W = e.W
+	if e.Form == 1 then
+		local r = W * 0.74
+		if e.Subs then
+			for _, sb in ipairs(e.Subs) do
+				local q = math.sqrt(sb.X * sb.X + sb.Z * sb.Z) + W * sb.S * 0.74
+				if q > r then
+					r = q
 				end
-				local ci = math.clamp(math.floor((a + 1) * 0.5 * N), 0, N - 1)
-				local cj = math.clamp(math.floor((b + 1) * 0.5 * N), 0, N - 1)
-				local best = 0
-				for di = -1, 1 do
-					local ii = ci + di
-					if ii >= 0 and ii < N then
-						for dj = -1, 1 do
-							local jj = cj + dj
-							if jj >= 0 and jj < N then
-								local e = cells[((fi - 1) * N + ii) * N + jj]
-								if e then
-									local ed, tx, tz = e.Dir, e.TX, e.TZ
-									local dx, dy, dz = x - ed.X, y - ed.Y, z - ed.Z
-									local px = (dx * tx.X + dy * tx.Y + dz * tx.Z) * deckR
-									local pz = (dx * tz.X + dy * tz.Y + dz * tz.Z) * deckR
-									if math.abs(px) < e.W * 1.3 and math.abs(pz) < e.W * 1.3 then
-										local ba = blobAlpha(e, px, pz, f1 * 0.6 + f2 * 0.5 + f3 * 0.35)
-										if ba > best then
-											best = ba
-										end
+			end
+		end
+		return r
+	end
+	-- (every footprint below stays inside this with the edge wobble clamped to +-0.6)
+	return W * 1.0
+end
+
+-- Pixels of one half-sphere texture (half 0: phi 0..pi, half 1: pi..2pi), yielding to keep the
+-- frame budget. Pixel (i, j) sits at phi = (half + i / (T - 1)) * pi, theta = j / (T - 1) * pi,
+-- matching CelestialMeshFactory.CreateCloudHemisphere's UVs. Pass 1 splats every cloud of the
+-- shared weather map (cat) over its own footprint only; pass 2 adds the faint veil of the broad
+-- pattern and the texture. Returns nil if cancelled.
+local function buildHemiBuffer(low: any, mid: any, half: number, token: number, cat: any?): buffer?
+	local T = HEMI_T
+	local PI = math.pi
+	local buf = buffer.create(T * T * 4)
+	local bestB = buffer.create(T * T)
+	local s = (low.Seed or 0) * 0.37 + 11.1
+	local noise = math.noise
+	local floor, max, min = math.floor, math.max, math.min
+	local lr, lg, lb, maxA = low.R, low.G, low.B, low.MaxAlpha
+	local sinT, cosT, cosP, sinP = table.create(T, 0), table.create(T, 0), table.create(T, 0), table.create(T, 0)
+	for i = 0, T - 1 do
+		local th = i / (T - 1) * PI
+		sinT[i + 1] = math.sin(th)
+		cosT[i + 1] = math.cos(th)
+		local ph = (half + i / (T - 1)) * PI
+		cosP[i + 1] = math.cos(ph)
+		sinP[i + 1] = math.sin(ph)
+	end
+	local t0 = os.clock()
+	local function tick(): boolean
+		if os.clock() - t0 > hiBudget then
+			task.wait()
+			if token ~= hiToken then
+				return false
+			end
+			t0 = os.clock()
+		end
+		return true
+	end
+
+	-- pass 1: the clouds of the weather map, each over its own footprint
+	if cat then
+		local deckR = cat.DeckR
+		local k = (T - 1) / PI
+		local phiLo = half * PI
+		local n = 0
+		for _, e in pairs(cat.Cells) do
+			local rad = splatRadius(e)
+			local rad2 = rad * rad
+			local d = e.Dir
+			local dX, dY, dZ = d.X, d.Y, d.Z
+			local tx, tz = e.TX, e.TZ
+			local txX, txY, txZ, tzX, tzY, tzZ = tx.X, tx.Y, tx.Z, tz.X, tz.Y, tz.Z
+			local th = math.acos(math.clamp(dY, -1, 1))
+			local ph = math.atan2(dZ, dX)
+			if ph < 0 then
+				ph += PI * 2
+			end
+			local ar = rad / deckR
+			local y0 = max(0, floor((th - ar) * k))
+			local y1 = min(T - 1, math.ceil((th + ar) * k))
+			local sMin = min(math.sin(math.max(th - ar, 0)), math.sin(math.min(th + ar, PI)))
+			local dphi = if sMin > 1e-3 then ar / sMin else 10
+			for o = -1, 1 do
+				local lo, hi = ph - dphi + o * PI * 2, ph + dphi + o * PI * 2
+				if dphi >= PI then
+					lo, hi = phiLo, phiLo + PI
+				end
+				local x0 = max(0, math.ceil((lo - phiLo) * k))
+				local x1 = min(T - 1, floor((hi - phiLo) * k))
+				if x0 <= x1 then
+					for hy = y0, y1 do
+						local st, ct = sinT[hy + 1], cosT[hy + 1]
+						local row = hy * T
+						for hx = x0, x1 do
+							local x, z = st * cosP[hx + 1], st * sinP[hx + 1]
+							local dx, dy, dz = x - dX, ct - dY, z - dZ
+							local px = (dx * txX + dy * txY + dz * txZ) * deckR
+							local pz = (dx * tzX + dy * tzY + dz * tzZ) * deckR
+							if px * px + pz * pz < rad2 then
+								local wob = math.clamp(noise(x * 170 + s * 0.5, ct * 170, z * 170 + s) * 0.6 + noise(x * 390, ct * 390 + s * 0.3, z * 390) * 0.45, -0.6, 0.6)
+								local ba = blobAlpha(e, px, pz, wob)
+								if ba > 0.004 then
+									local v = floor(min(ba, 1) * 255)
+									if v > buffer.readu8(bestB, row + hx) then
+										buffer.writeu8(bestB, row + hx, v)
 									end
 								end
 							end
 						end
+						-- (a cloud near a pole spans many columns: keep the frame budget per row)
+						if not tick() then
+							return nil
+						end
 					end
 				end
-				local veil = alpha * 0.22
-				alpha = math.max(veil, best * (0.9 + 0.1 * puff))
-				bright = 0.84 + 0.16 * best + puff * 0.08 * best
+				if dphi >= PI then
+					break
+				end
 			end
-			local off = (hy * HI_W + hx) * 4
-			buffer.writeu8(buf, off, math.floor(clamp01(low.R * bright) * 255))
-			buffer.writeu8(buf, off + 1, math.floor(clamp01(low.G * bright) * 255))
-			buffer.writeu8(buf, off + 2, math.floor(clamp01(low.B * bright) * 255))
-			buffer.writeu8(buf, off + 3, math.floor(alpha * 255))
+			n += 1
+			if n % 4 == 0 and not tick() then
+				return nil
+			end
 		end
-		if os.clock() - t0 > HI_FRAME_BUDGET then
-			task.wait()
-			if token ~= hiToken then return nil end
-			t0 = os.clock()
+	end
+
+	-- pass 2: veil of the broad pattern + texture, written as RGBA
+	for hy = 0, T - 1 do
+		local st, ct = sinT[hy + 1], cosT[hy + 1]
+		local v = hy / (T - 1)
+		local fy = v * MID_H - 0.5
+		local row = hy * T
+		for hx = 0, T - 1 do
+			local u = (half + hx / (T - 1)) * 0.5
+			local base = sampleLow(mid.Dens, u * MID_W, fy)
+			local best = buffer.readu8(bestB, row + hx) / 255
+			local alpha, bright = 0, 0.8
+			if best > 0.003 or base > 0.18 then
+				local x, z = st * cosP[hx + 1], st * sinP[hx + 1]
+				local f2 = noise(x * 96, ct * 96 + s, z * 96)
+				local f3 = noise(x * 210 + s * 0.5, ct * 210, z * 210 + s)
+				local puff = f2 * 0.6 + f3 * 0.45
+				if cat then
+					-- thin veil over the weather systems, densest where the broad pattern is thick
+					local veil = clamp01(smoothstep(0.25, 0.85, base + f2 * 0.25) * maxA * 0.26)
+					alpha = max(veil, best * (0.9 + 0.12 * puff))
+					-- optically thick cores are bright white, thin edges and veil greyer
+					bright = 0.8 + 0.2 * best + 0.06 * puff * best
+				else
+					local edge = 0.30 + 2.8 * base * (1 - base)
+					local dd = smoothstep(0.16, 0.84, base + (f2 * 0.6 + f3 * 0.4) * 0.34 * edge)
+					alpha = clamp01(dd * maxA * (0.86 + 0.22 * puff))
+					bright = 0.80 + 0.18 * dd + puff * 0.16 * dd
+				end
+			end
+			local off = (row + hx) * 4
+			buffer.writeu8(buf, off, floor(clamp01(lr * bright) * 255))
+			buffer.writeu8(buf, off + 1, floor(clamp01(lg * bright) * 255))
+			buffer.writeu8(buf, off + 2, floor(clamp01(lb * bright) * 255))
+			buffer.writeu8(buf, off + 3, floor(clamp01(alpha) * 255))
+		end
+		if not tick() then
+			return nil
 		end
 	end
 	return buf
@@ -417,19 +522,163 @@ local function setLayerTexture(layer: any, ei: EditableImage?)
 	end
 end
 
+-- GPU side of the hi-res deck. The images share the engine's EditableImage/EditableMesh memory
+-- budget with the planet quadtree and the terrain, which grow until that budget is full, so they
+-- are reserved at start-up and kept for the session (the planet switch reuses them). The pixels
+-- are painted into Luau buffers in the background and uploaded once the camera is high enough to
+-- see the deck.
+local HI_GPU_ALT = 450 -- show the hi-res deck above this altitude (studs; the shell is hidden below)
+local HI_DROP_ALT = 1000 -- (bake budget switch)
+local hiNextTry = 0
+
+-- The two half-sphere meshes are small (fixed-size) but the planet quadtree fills the mesh budget
+-- within seconds, so they are made at start-up and kept.
+local function ensureHemiProtos(): boolean
+	if #hemiProtos == 2 then
+		return true
+	end
+	if not meshFactory or not meshFactory.CreateCloudHemisphere then
+		return false
+	end
+	table.clear(hemiProtos)
+	for h = 1, 2 do
+		local mp = meshFactory.CreateCloudHemisphere(h - 1, HEMI_T)
+		if not mp then
+			table.clear(hemiProtos)
+			return false
+		end
+		mp.Transparency = 1
+		mp.CFrame = PARK_CF
+		hemiProtos[h] = mp
+	end
+	return true
+end
+
+local function acquireHiGPU(): boolean
+	if #hiEIs == 2 then
+		return true
+	end
+	if not meshFactory or os.clock() < hiNextTry then
+		return false
+	end
+	hiNextTry = os.clock() + 3
+	for h = 1, 2 do
+		local ei = meshFactory.CreateEditableImageSafe(HEMI_T, HEMI_T)
+		if not ei then
+			break
+		end
+		hiEIs[h] = ei
+	end
+	if #hiEIs < 2 then
+		for _, e in ipairs(hiEIs) do
+			pcall(function() e:Destroy() end)
+		end
+		table.clear(hiEIs)
+		return false
+	end
+	if not ensureHemiProtos() then
+		for _, e in ipairs(hiEIs) do
+			pcall(function() e:Destroy() end)
+		end
+		table.clear(hiEIs)
+		return false
+	end
+	return true
+end
+
+local function setHiOn(layer: any, on: boolean)
+	layer.HiOn = on
+	if not on then
+		for _, p in ipairs(layer.HiParts or {}) do
+			p.Transparency = 1
+			p.CFrame = PARK_CF
+		end
+	end
+end
+
+local function releaseHiGPU()
+	if hiRig then
+		for _, layer in ipairs(hiRig.Layers) do
+			setHiOn(layer, false)
+			for _, p in ipairs(layer.HiParts or {}) do
+				p:Destroy()
+			end
+			layer.HiParts = nil
+		end
+		if hiRig.HiState == "live" then
+			hiRig.HiState = "ready"
+		end
+	end
+	-- (the images stay reserved: the next system's planet reuses them)
+end
+
 local function releaseHiRes(rig: any)
 	if not rig then return end
 	for _, layer in ipairs(rig.Layers) do
-		if layer.HiEI then
-			setLayerTexture(layer, layer.EI)
-			local hi = layer.HiEI
-			layer.HiEI = nil
-			pcall(function() hi:Destroy() end)
+		setHiOn(layer, false)
+		for _, p in ipairs(layer.HiParts or {}) do
+			p:Destroy()
 		end
+		layer.HiParts = nil
 	end
 	rig.HiState = nil
+	rig.HiBufs = nil
 end
 
+local function ensureHiParts(rig: any, layer: any): boolean
+	if layer.HiParts then
+		return true
+	end
+	if #hemiProtos < 2 or #hiEIs < 2 then
+		return false
+	end
+	local body = rig.Body
+	local r = (body.Radius or 800) + layer.Offset
+	local yScale = 1 - math.clamp(body.Oblateness or 0, 0, 0.25)
+	local parts, cfs = {}, {}
+	for h = 1, 2 do
+		local p = hemiProtos[h]:Clone()
+		p.Name = string.format("Clouds_%s_Hemi%d", rig.Id, h)
+		p.DoubleSided = false
+		p.Material = Enum.Material.SmoothPlastic
+		p.Color = rig.TintBase
+		p.CastShadow = false
+		p.Transparency = 1
+		p:SetAttribute("TrueSize", Vector3.new(r * 2, r * 2 * yScale, r))
+		pcall(function()
+			p.TextureContent = Content.fromObject(hiEIs[h])
+		end)
+		p.Parent = cloudsFolder
+		parts[h] = p
+		local c = p:GetAttribute("UnitCenter") :: Vector3?
+		cfs[h] = CFrame.new(0, 0, (if c then c.Z else (if h == 1 then 0.5 else -0.5)) * r)
+	end
+	layer.HiParts = parts
+	layer.HiLocalCFs = cfs
+	return true
+end
+
+-- Upload the built pixels and switch the deck over (called from the render step when high enough).
+local function goLive(rig: any): boolean
+	local layer = rig.Layers[1]
+	local bufs = rig.HiBufs
+	if not layer or not bufs or not acquireHiGPU() or not ensureHiParts(rig, layer) then
+		return false
+	end
+	for h = 1, 2 do
+		local ok = pcall(function()
+			hiEIs[h]:WritePixelsBuffer(Vector2.zero, Vector2.new(HEMI_T, HEMI_T), bufs[h])
+		end)
+		if not ok then
+			return false
+		end
+	end
+	setHiOn(layer, true)
+	rig.HiState = "live"
+	return true
+end
+
+-- CPU side: paint both halves into buffers in the background (no engine budget used).
 local function requestHiRes(rig: any)
 	if hiRig == rig then return end
 	if hiRig then releaseHiRes(hiRig) end
@@ -438,52 +687,46 @@ local function requestHiRes(rig: any)
 	hiRig = rig
 	rig.HiState = "building"
 	task.spawn(function()
-		for lIdx, layer in ipairs(rig.Layers) do
-			if layer.Low and layer.EI then
-				local md, ms = buildMidGrid(layer.Low, lIdx, rig.Coverage, token)
-				if not md or token ~= hiToken then return end
-				-- the lowest deck carries the near field's clouds: wait for the shared weather map
-				local cat: any = nil
-				if lIdx == 1 and cloudField and cloudField.GetCatalog then
-					local body = rig.Body
-					local seed = (body.Seed or 42) + 17.3
-					local cov = rig.Coverage
-					local deckR = (body.Radius or 800) + math.max(layer.Offset, FIELD_DECK_MIN)
-					local okC, c = pcall(cloudField.GetCatalog, rig.Id, deckR, function(dir: Vector3): number
-						return (sampleCloudPattern(dir, seed, 1, cov))
-					end, seed)
-					if okC and c then
-						local waited = 0
-						while not c.Ready and waited < 60 do
-							waited += task.wait(0.25)
-							if token ~= hiToken then return end
-						end
-						if c.Ready then
-							cat = c
-						end
-					end
+		-- only the low deck: it carries the near field's clouds (the upper veil stays low-res)
+		local layer = rig.Layers[1]
+		if not layer or not layer.Low then
+			rig.HiState = "failed"
+			return
+		end
+		local t0 = os.clock()
+		rig.HiState = "building:mid"
+		local md, ms = buildMidGrid(layer.Low, 1, rig.Coverage, token)
+		if not md or token ~= hiToken then return end
+		local cat: any = nil
+		if cloudField and cloudField.GetCatalog then
+			local body = rig.Body
+			local seed = (body.Seed or 42) + 17.3
+			local cov = rig.Coverage
+			local deckR = (body.Radius or 800) + math.max(layer.Offset, FIELD_DECK_MIN)
+			local okC, c = pcall(cloudField.GetCatalog, rig.Id, deckR, function(dir: Vector3): number
+				return (sampleCloudPattern(dir, seed, 1, cov))
+			end, seed)
+			if okC and c then
+				local waited = 0
+				while not c.Ready and waited < 60 do
+					waited += task.wait(0.25)
+					if token ~= hiToken then return end
 				end
-				local buf = buildHiResBuffer(layer.Low, { Dens = md, Storm = ms }, lIdx, token, cat)
-				if not buf or token ~= hiToken then return end
-				local ei = meshFactory.CreateEditableImageSafe(HI_W, HI_H)
-				if not ei then
-					rig.HiState = "failed"
-					return
+				if c.Ready then
+					cat = c
 				end
-				local ok = pcall(function()
-					ei:WritePixelsBuffer(Vector2.zero, Vector2.new(HI_W, HI_H), buf)
-				end)
-				if not ok or token ~= hiToken then
-					pcall(function() ei:Destroy() end)
-					return
-				end
-				layer.HiEI = ei
-				setLayerTexture(layer, ei)
 			end
 		end
-		if token == hiToken then
-			rig.HiState = "ready"
+		local bufs = {}
+		for half = 0, 1 do
+			rig.HiState = "building:half" .. half
+			local buf = buildHemiBuffer(layer.Low, { Dens = md, Storm = ms }, half, token, cat)
+			if not buf or token ~= hiToken then return end
+			bufs[half + 1] = buf
 		end
+		rig.HiBufs = bufs
+		rig.HiBuildSec = os.clock() - t0
+		rig.HiState = "ready"
 	end)
 end
 
@@ -536,14 +779,15 @@ end
 
 local function clearCloudRigs()
 	hiToken += 1
+	releaseHiGPU()
 	hiRig = nil
 	for _, rig in ipairs(cloudRigOrder) do
 		for _, layer in ipairs(rig.Layers) do
-			if layer.HiEI then
-				local hi = layer.HiEI
-				layer.HiEI = nil
-				pcall(function() hi:Destroy() end)
+			-- (the hi-res images are reserved for the session and reused by the next system)
+			for _, p in ipairs(layer.HiParts or {}) do
+				p:Destroy()
 			end
+			layer.HiParts = nil
 			for _, p in ipairs(layer.Parts) do
 				p:Destroy()
 			end
@@ -570,6 +814,10 @@ local function buildCloudRigs()
 		local atmo = body.AtmosphereParams
 		if body.IsSpherical and not body.IsStation and body.Kind ~= "Star" and atmo and atmo.HasAtmosphere then
 			local coverage: number = atmo.CloudCoverage or 0
+			-- a giant's clouds are its bands (drawn in its own map); a speckled weather shell on top hid them
+			if body.Archetype == "GasGiant" or body.Archetype == "IceGiant" then
+				coverage = 0
+			end
 			if coverage > 0.05 then
 				local R: number = body.Radius or 800
 				local oblate: number = body.Oblateness or 0
@@ -683,6 +931,11 @@ function CloudRenderer.SetEnabled(enabled: boolean)
 		mistEmitter.Enabled = false
 		mistEmitter.Rate = 0
 	end
+end
+
+-- QA: hi-res deck state of the nearest cloudy planet
+function CloudRenderer.GetHiState(): (string?, string?, number?, number)
+	return if hiRig then hiRig.Id else nil, if hiRig then hiRig.HiState else nil, if hiRig then hiRig.HiBuildSec else nil, #hiEIs
 end
 
 function CloudRenderer.IsEnabled(): boolean
@@ -799,6 +1052,9 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 	atmoScattering = d.AtmosphericScattering or safeRequire("Shared", "AtmosphericScattering")
 	meshFactory = d.CelestialMeshFactory or safeRequire("Client", "CelestialMeshFactory")
 	scaledSpace = safeRequire("Client", "ScaledSpace")
+	if meshFactory and not acquireHiGPU() then
+		warn("[CloudRenderer] no EditableImage/EditableMesh budget for the hi-res cloud deck")
+	end
 	quadRenderer = d.PlanetQuadtreeRenderer or safeRequire("Client", "PlanetQuadtreeRenderer")
 
 	if not planetRegistry or not meshFactory then
@@ -816,6 +1072,14 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 	end
 
 	ensureCloudPassMist()
+	if cloudsFolder and not cloudsFolder:FindFirstChild("CloudQA") then
+		local qa = Instance.new("BindableFunction")
+		qa.Name = "CloudQA"
+		qa.OnInvoke = function()
+			return CloudRenderer.GetHiState()
+		end
+		qa.Parent = cloudsFolder
+	end
 	lastBuiltStar = getStarData()
 	buildCloudRigs()
 
@@ -834,7 +1098,11 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 	end
 	isInitialized = true
 
-	RunService:BindToRenderStep("CloudRendererStep", Enum.RenderPriority.Camera.Value - 4, function(dt: number)
+	-- Runs AFTER the camera (Camera + 3): every cloud part is placed relative to this frame's camera.
+	-- Before the camera it used last frame's position, so clouds lagged a frame and jittered while moving.
+	local lightingSvc = game:GetService("Lighting")
+	RunService:BindToRenderStep("CloudRendererStep", Enum.RenderPriority.Camera.Value + 3, function(dt: number)
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then return end
 		local cam = workspace.CurrentCamera
 		if not cam then return end
 		local camCF = cam.CFrame
@@ -862,6 +1130,14 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 			if best and bestAlt < HI_ENTER_ALT and best ~= hiRig then
 				requestHiRes(best)
 			end
+			if hiRig then
+				local c: Vector3 = hiRig.Body.Center or getBodyWorldCF(hiRig.Body).Position
+				local alt = (camPos - c).Magnitude - (hiRig.Body.Radius or 800)
+				hiBudget = if alt < HI_DROP_ALT then 0.0025 else HI_FRAME_BUDGET
+				if hiRig.HiState == "ready" and alt > HI_GPU_ALT and isEnabled then
+					goLive(hiRig)
+				end
+			end
 		end
 
 		for _, rig in ipairs(cloudRigOrder) do
@@ -876,6 +1152,7 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 			-- Compute star-spectral & sunset cloud tint for this body
 			local cloudTint = Color3.new(1, 1, 1)
 			local fieldTint: Color3? = nil -- view-independent (the field adds forward scattering per puff)
+			local fieldSky: Color3? = nil
 			local toStar = starPos - center
 			local toStarUnit = if toStar.Magnitude > 1 then toStar.Unit else Vector3.yAxis
 			if surfDist < R * 1.4 and atmoScattering and atmoScattering.EvaluateAtSurface and star and body.AtmosphereParams then
@@ -890,6 +1167,7 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 						local ok2, s2 = pcall(atmoScattering.EvaluateAtSurface, star, body.AtmosphereParams, cosZ, 0, clamp01(surfDist / math.max(120, R * 0.4)))
 						if ok2 and s2 and s2.CloudTopRGB then
 							fieldTint = Color3.new(1, 1, 1):Lerp(s2.CloudTopRGB, nearT * 0.90)
+							fieldSky = s2.SkyZenithRGB
 						end
 					end
 				end
@@ -898,7 +1176,12 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 			-- near the surface the shell fades out and the volumetric field takes over
 			local shellAlt = smoothstep(SHELL_FADE_IN_LO, SHELL_FADE_IN_HI, surfDist)
 			for lIdx, layer in ipairs(rig.Layers) do
-				layer.Angle = (layer.Angle + dt * layer.AngularSpeed) % (math.pi * 2)
+				local wxOn = lIdx == 1 and weatherSys ~= nil and weatherSys.IsEnabled(body)
+				if wxOn then
+					layer.Angle = weatherSys.LayerAngle(workspace:GetServerTimeNow())
+				else
+					layer.Angle = (layer.Angle + dt * layer.AngularSpeed) % (math.pi * 2)
+				end
 				local layerRotCF = worldCF * layer.AxialTiltOffset * CFrame.Angles(0, layer.Angle, 0)
 				if lIdx == 1 and isEnabled and cloudField and surfDist < FIELD_MAX_ALT and surfDist < fieldAlt then
 					fieldAlt = surfDist
@@ -917,7 +1200,9 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 						Tint = rig.TintBase:Lerp(fieldTint or cloudTint, 0.78),
 						Alpha = 1 - smoothstep(FIELD_FADE_ALT, FIELD_MAX_ALT, surfDist),
 						SunDir = toStarUnit,
+						Sky = fieldSky,
 						BodyCF = worldCF,
+						Weather = if wxOn then { Body = body, Sys = weatherSys } else nil,
 						RawR = if planetMath and planetMath.SampleRawRadius then function(d: Vector3): number
 							local r = planetMath.SampleRawRadius(body, d)
 							local oR = body.OceanRadius
@@ -940,10 +1225,10 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 				end
 				local belowDeck = surfDist < layer.Offset + 30
 				local showLayer = isEnabled and (passFeather > 0.02) and shellK ~= nil and not belowDeck
+				local hiOn = layer.HiOn == true and layer.HiParts ~= nil
 
-				for i, p in ipairs(layer.Parts) do
-					if showLayer then
-						local sa = layer.SurfaceApps[i]
+				local function place(p: BasePart, localCF: CFrame, show: boolean, sa: SurfaceAppearance?)
+					if show then
 						if sa then
 							sa.Color = cloudTint
 						end
@@ -959,12 +1244,22 @@ function CloudRenderer.Init(deps: { [string]: any }?)
 						end
 						moveCount += 1
 						moveParts[moveCount] = p
-						moveCFs[moveCount] = scaledSpace.Place(camPos, layerRotCF * layer.LocalCFs[i], k)
-					else
+						moveCFs[moveCount] = scaledSpace.Place(camPos, layerRotCF * localCF, k)
+					elseif p.Transparency < 1 or p.Position.Y > -80000 then
 						p.Transparency = 1
 						moveCount += 1
 						moveParts[moveCount] = p
 						moveCFs[moveCount] = PARK_CF
+					end
+				end
+				for i, p in ipairs(layer.Parts) do
+					place(p, layer.LocalCFs[i], showLayer and not hiOn, layer.SurfaceApps[i])
+				end
+				local hp = layer.HiParts
+				if hp then
+					local hcf = layer.HiLocalCFs :: { CFrame }
+					for i, p in ipairs(hp) do
+						place(p, hcf[i], showLayer and hiOn, nil)
 					end
 				end
 			end

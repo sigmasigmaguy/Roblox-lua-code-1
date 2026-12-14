@@ -28,7 +28,10 @@ local TAU_DARK = 2.20
 local AU_REF_STUDS = 1500000 -- AstrophysicsConstants.AU_REF_STUDS (was 42000 from the old compact scale: irradiance was stuck at its floor)
 
 -- Texture dimensions (3 tiny reused EditableImages, zero leaks)
-local GLARE_SIZE = 128
+local GLARE_SIZE = 256
+-- the star's disc radius in glare-texture units (0..1 = centre..edge). The glare layer is sized from the
+-- disc's real on-screen size every frame so the flare hugs the limb and scales with the star's arc.
+local GLARE_DISC_R = 0.075
 local STREAK_W = 256
 local STREAK_H = 64
 local BOKEH_SIZE = 96
@@ -79,6 +82,7 @@ local bokehEI: EditableImage? = nil
 local opticsCC: ColorCorrectionEffect? = nil
 local opticsGui: ScreenGui? = nil
 local glareLayer: GuiObject? = nil
+local coreFill: Frame? = nil
 local streakLayer: GuiObject? = nil
 local edgeGlowLayer: GuiObject? = nil
 local ghostLayers: { GuiObject } = {}
@@ -102,6 +106,25 @@ local initialized = false
 local currentExposureOffset = 0.0
 local currentAdaptedLuminance = 1.0
 local currentStarVisibility = 0.0
+-- Live weather: thick cloud hides the sun, so its lens flare goes too (WeatherController.GetLight)
+local wxCtl: any = nil
+local function weatherSunK(): number
+	if wxCtl == nil then
+		local m = script.Parent:FindFirstChild("WeatherController")
+		local ok, r = false, nil
+		if m then
+			ok, r = pcall(require, m)
+		end
+		wxCtl = if ok then r else false
+	end
+	if wxCtl and wxCtl.GetLight then
+		local ok, k = pcall(wxCtl.GetLight)
+		if ok and type(k) == "number" then
+			return math.clamp(k, 0, 1)
+		end
+	end
+	return 1
+end
 local currentGlareIntensity = 0.0
 local currentEffectiveColor = Color3.fromRGB(255, 246, 228)
 
@@ -185,24 +208,42 @@ local function bakeGlareTexture(ei: EditableImage): boolean
 				buffer.writeu8(buf, off + 3, 0)
 			else
 				local r = math.sqrt(r2)
-				-- Physically inspired veiling glare 1 / (1 + (r*k)^2.4) + hot core
-				local veil = 1.0 / (1.0 + math.pow(r * 3.8, 2.4))
-				local core = math.exp(-r * 9.5) * 0.85
-
-				-- 6-point aperture diffraction spikes
-				local spikeSum = 0.0
+				-- everything is measured from the limb (e = distance outside the disc), so the flare fits
+				-- the disc whatever its size on screen
+				local D = GLARE_DISC_R
+				local e = math.max(r - D, 0)
+				local ang = math.atan2(dy, dx)
+				local ca, sa = math.cos(ang), math.sin(ang)
+				-- bright rim of scattered light hugging the limb, then a soft veiling halo
+				local rim = math.exp(-e * 34) * 0.95
+				local veil = 0.42 / (1.0 + math.pow(e * 6.0, 2.1))
+				-- ciliary corona: the eye's fine radial streaks round a blinding light (jittered, uneven)
+				local n1 = math.noise(ca * 26, sa * 26, 3.7) * 0.5 + 0.5
+				local n2 = math.noise(ca * 61, sa * 61, 9.1) * 0.5 + 0.5
+				local cil = (n1 * n1 * 0.7 + n2 * n2 * n2 * 0.6) * math.exp(-e * 5.2) * smoothstep(0, 0.04, e) * 0.42
+				-- 6 thin diffraction spikes from the limb (narrow, fading out), plus 6 faint secondary ones
+				local spikeSum, spike2 = 0.0, 0.0
 				for i = 1, 3 do
 					local ax = axes[i][1]
 					local ay = axes[i][2]
 					local perp = math.abs(dx * ay - dy * ax)
-					local width = 0.018 + r * 0.022
-					local line = math.exp(-math.pow(perp / width, 2.0))
-					spikeSum += line
+					local width = D * 0.16 + e * 0.012
+					spikeSum += math.exp(-(perp / width) ^ 2) + 0.35 * math.exp(-(perp / (width * 3.5)) ^ 2)
+					-- secondary set rotated 30 deg
+					local bx = ax * 0.86602540378 - ay * 0.5
+					local by = ax * 0.5 + ay * 0.86602540378
+					local perp2 = math.abs(dx * by - dy * bx)
+					spike2 += math.exp(-(perp2 / (width * 0.8)) ^ 2)
 				end
-				local spikes = math.min(spikeSum, 1.35) * math.exp(-r * 2.55) * 0.52
+				local spikes = math.min(spikeSum, 1.6) * math.exp(-e * 2.4) * 0.62
+					+ math.min(spike2, 1) * math.exp(-e * 7.5) * 0.22
 
-				local edgeCut = smoothstep(1.0, 0.72, r)
-				local alpha = clamp01((veil * 0.58 + core + spikes) * edgeCut)
+				local edgeCut = smoothstep(1.0, 0.7, r)
+				local alpha = clamp01((rim + veil + cil + spikes) * edgeCut)
+				-- over the disc itself the overlay is thin, so the real white disc shows through as the core
+				-- the outer third of the disc (its limb-darkened, dimmer edge) stays fully covered, or it shows
+				-- as a dark ring between the core and the flare (looked like a black hole in space)
+				alpha = math.max(alpha, rim) * (0.35 + 0.65 * smoothstep(D * 0.25, D * 0.7, r))
 
 				buffer.writeu8(buf, off, 255)
 				buffer.writeu8(buf, off + 1, 255)
@@ -497,6 +538,21 @@ local function ensureOpticsInstances()
 	end
 
 	-- Primary veiling glare + 6-point starburst & anamorphic horizontal streak
+	do
+		local f = Instance.new("Frame")
+		f.Name = "StarCoreFill"
+		f.AnchorPoint = Vector2.new(0.5, 0.5)
+		f.BackgroundColor3 = Color3.new(1, 1, 1)
+		f.BackgroundTransparency = 1
+		f.BorderSizePixel = 0
+		f.ZIndex = 5
+		f.Visible = false
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0.5, 0)
+		c.Parent = f
+		f.Parent = gui
+		coreFill = f
+	end
 	glareLayer = createOpticalImageLayer("StarVeilingGlare", gui, glareEI, 5)
 	streakLayer = createOpticalImageLayer("AnamorphicStreak", gui, streakEI, 6)
 end
@@ -560,6 +616,9 @@ end
 local function hideAllOverlays()
 	if glareLayer then
 		glareLayer.Visible = false
+	end
+	if coreFill then
+		coreFill.Visible = false
 	end
 	if streakLayer then
 		streakLayer.Visible = false
@@ -724,11 +783,16 @@ local function stepOptics(dt: number)
 			twilightFactor = math.exp(-math.pow((cosZ - 0.02) / 0.22, 2))
 		end
 
-		local horizonVis = smoothstep(-0.065, 0.045, cosZ)
+		-- horizon dip with altitude (same as StarRenderer); terrain itself is caught by the occlusion rays
+		local dipS = 0
+		if nearestBody and nearestBody.Radius and nearestSurfDist < math.huge then
+			dipS = math.min(math.sqrt(2 * math.max(nearestSurfDist, 0) / math.max(nearestBody.Radius, 1)), 0.5)
+		end
+		local horizonVis = smoothstep(-0.065, 0.045, cosZ + dipS)
 		horizonFade = lerpNum(1.0, horizonVis, atmoAlpha)
 	end
 
-	local starVisibility = clamp01(eclipseFactor * smoothedOcclusionVis * horizonFade)
+	local starVisibility = clamp01(eclipseFactor * smoothedOcclusionVis * horizonFade * weatherSunK() ^ 1.5)
 	currentStarVisibility = starVisibility
 	currentEffectiveColor = effectiveColor
 
@@ -787,8 +851,8 @@ local function stepOptics(dt: number)
 			atmosphereController.SetOpticsExposureOffset(finalExposureOffset)
 		end
 		if atmosphereController.SetOpticsBloomBoost then
-			local bloomBoost = (glareStrength * 0.36 + diamondRing * 0.32) * bootFade
-			local threshDelta = -(glareStrength * 0.20 + diamondRing * 0.14) * bootFade
+			local bloomBoost = (glareStrength * 0.7 + diamondRing * 0.32) * bootFade
+			local threshDelta = -(glareStrength * 0.32 + diamondRing * 0.14) * bootFade
 			atmosphereController.SetOpticsBloomBoost(bloomBoost, threshDelta)
 		end
 	end
@@ -827,16 +891,40 @@ local function stepOptics(dt: number)
 		if onScreen and glareStrength > 0.01 then
 			local centerDistNorm = Vector2.new((sx - viewW * 0.5) / viewW, (sy - viewH * 0.5) / viewH).Magnitude
 			local centerWeight = 1.0 - smoothstep(0.42, 0.72, centerDistNorm) * 0.35
-			local glarePx = minDim * (0.48 + 0.34 * glareStrength + diamondRing * 0.42 + thermalFactor * 0.25)
+			-- in vacuum nothing scatters the light away: the unfiltered star is a blinding white flare
+			-- (it read as a dim grey smudge over black space)
+			local vac = (1 - atmoAlpha) * visorK
+			-- sized from the disc's on-screen radius so the flare fits the limb and follows the star's arc
+			local discPx = minDim * 0.02
+			if starRenderer and starRenderer.GetApparentAngularRadius then
+				local angR = starRenderer.GetApparentAngularRadius()
+				local tanHalf = math.tan(math.rad(cam.FieldOfView) * 0.5)
+				discPx = math.tan(math.min(angR, 1.2)) / math.max(tanHalf, 1e-3) * viewH * 0.5
+			end
+			-- exact fit: any extra scale here put the texture's thin centre outside the real disc, leaving a
+			-- dark ring ("black hole") round the core in space
+			local glarePx = math.clamp(2 * discPx / GLARE_DISC_R, minDim * 0.06, minDim * 5)
 			glareLayer.Visible = true
 			glareLayer.Position = UDim2.fromOffset(sx, sy)
 			glareLayer.Size = UDim2.fromOffset(glarePx, glarePx)
 			glareLayer.Rotation = camRollDeg * 0.45 + 15
-			setGuiColor(glareLayer, effectiveColor:Lerp(Color3.new(1, 1, 1), 0.28 + diamondRing * 0.35))
-			local visAlpha = clamp01((0.18 + 0.68 * glareStrength + diamondRing * 0.45) * centerWeight)
+			setGuiColor(glareLayer, effectiveColor:Lerp(Color3.new(1, 1, 1), 0.28 + diamondRing * 0.35 + 0.3 * vac))
+			local visAlpha = clamp01((0.18 + 0.68 * glareStrength + diamondRing * 0.45) * centerWeight * (1 + 0.5 * vac))
 			setGuiTransparency(glareLayer, 1.0 - visAlpha)
+			-- in vacuum the core is pure white anyway: a white fill under the flare closes any sliver
+			-- between the 3D disc and the overlay (a frame of lag, limb darkening)
+			if coreFill then
+				local fillA = vac * visAlpha
+				coreFill.Visible = fillA > 0.02
+				coreFill.Position = UDim2.fromOffset(sx, sy)
+				coreFill.Size = UDim2.fromOffset(discPx * 2.1, discPx * 2.1)
+				coreFill.BackgroundTransparency = 1 - fillA
+			end
 		else
 			glareLayer.Visible = false
+			if coreFill then
+				coreFill.Visible = false
+			end
 		end
 	end
 
@@ -844,13 +932,17 @@ local function stepOptics(dt: number)
 	if streakLayer then
 		if onScreen and glareStrength > 0.015 then
 			local streakW = viewW * (0.46 + 0.44 * glareStrength + diamondRing * 0.48)
-			local streakH = minDim * (0.045 + 0.048 * glareStrength + diamondRing * 0.045)
+			local discPx2 = minDim * 0.02
+			if starRenderer and starRenderer.GetApparentAngularRadius then
+				discPx2 = math.tan(math.min(starRenderer.GetApparentAngularRadius(), 1.2)) / math.max(math.tan(math.rad(cam.FieldOfView) * 0.5), 1e-3) * viewH * 0.5
+			end
+			local streakH = math.clamp(discPx2 * (1.6 + 0.8 * glareStrength + diamondRing), 3, minDim * 0.2)
 			streakLayer.Visible = true
 			streakLayer.Position = UDim2.fromOffset(sx, sy)
 			streakLayer.Size = UDim2.fromOffset(streakW, streakH)
 			streakLayer.Rotation = camRollDeg * 0.18
 			setGuiColor(streakLayer, effectiveColor:Lerp(Color3.new(1, 1, 1), 0.22 + diamondRing * 0.38))
-			local streakAlpha = clamp01(0.16 + 0.64 * glareStrength + diamondRing * 0.42)
+			local streakAlpha = clamp01((0.16 + 0.64 * glareStrength + diamondRing * 0.42) * (1 + 0.3 * (1 - atmoAlpha) * visorK))
 			setGuiTransparency(streakLayer, 1.0 - streakAlpha)
 		else
 			streakLayer.Visible = false
@@ -982,7 +1074,9 @@ function CameraOpticsController.Init(deps: { [string]: any }?)
 	pcall(function()
 		RunService:UnbindFromRenderStep(RENDER_BIND_NAME)
 	end)
+	local lightingSvc = game:GetService("Lighting")
 	RunService:BindToRenderStep(RENDER_BIND_NAME, Enum.RenderPriority.Camera.Value + 20, function(dt: number)
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then return end
 		stepOptics(dt)
 	end)
 end

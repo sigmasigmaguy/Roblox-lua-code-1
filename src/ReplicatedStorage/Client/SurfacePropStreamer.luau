@@ -13,7 +13,19 @@ local SurfacePropStreamer = {}
 local RENDER_BIND_NAME = "SurfacePropStreamerSync"
 local MAX_ALTITUDE = 820
 local REBUILD_DIST = 26
-local POOL_COUNT = 49 -- 7x7 cell neighborhood around camera
+local POOL_COUNT = 121 -- 11x11 cells on moons (30-stud cells); planets use the inner 7x7
+local MOON_CELL = 30
+local MOON_GRID_HALF = 5
+-- Airless and hazy moons get dense, ground-tinted rock fields instead of the old ornament props
+local MOON_ARCH: { [string]: boolean } = {
+	Barren = true,
+	CrateredRocky = true,
+	CapturedIrregular = true,
+	VolcanicSulfur = true,
+	CryovolcanicIcy = true,
+	Cryogenic = true,
+	HazyAtmospheric = true,
+}
 local PARK_CF = CFrame.new(0, -46000, 0)
 local PI_OVER_4 = math.pi * 0.25
 
@@ -154,6 +166,73 @@ local function unitDirToFaceUV(dir: Vector3): (number, number, number)
 	return faceIdx, u, v
 end
 
+local function shadeCol(c: Color3, k: number): Color3
+	return Color3.new(math.clamp(c.R * k, 0, 1), math.clamp(c.G * k, 0, 1), math.clamp(c.B * k, 0, 1))
+end
+
+-- One realistic moon rock. Returns the local CFrame (base on the ground, partly buried).
+local function styleMoonRock(
+	part: Part,
+	archetype: string,
+	groundCol: Color3,
+	baseCF: CFrame,
+	size: number,
+	ha: number,
+	hb: number,
+	hc: number
+): CFrame
+	part.Transparency = 0
+	local tilt = 0.55
+	local sink = 0.28
+	if archetype == "VolcanicSulfur" then
+		-- Io: dark silicate lava blocks and slabs; some carry a pale sulfur-frost crust
+		part.Shape = Enum.PartType.Block
+		part.Size = Vector3.new(size * (0.9 + ha * 0.7), size * (0.4 + hb * 0.35), size * (0.8 + hc * 0.5))
+		if hc > 0.72 then
+			part.Material = Enum.Material.Sandstone
+			part.Color = groundCol:Lerp(Color3.fromRGB(206, 190, 118), 0.45)
+		else
+			part.Material = Enum.Material.Basalt
+			part.Color = shadeCol(groundCol, 0.42):Lerp(Color3.fromRGB(44, 38, 32), 0.45)
+		end
+	elseif archetype == "CryovolcanicIcy" or archetype == "Cryogenic" then
+		-- Europa: broken, tilted water-ice plates and blocks, a few soft frost mounds
+		if hc > 0.8 then
+			part.Shape = Enum.PartType.Ball
+			part.Size = Vector3.new(size * 1.6, size * 0.45, size * (1.2 + ha * 0.5))
+			part.Material = Enum.Material.Snow
+			part.Color = groundCol:Lerp(Color3.fromRGB(236, 240, 244), 0.5)
+			sink = 0.32
+			tilt = 0.15
+		else
+			part.Shape = Enum.PartType.Block
+			part.Size = Vector3.new(size * (1.1 + ha * 0.9), size * (0.28 + hb * 0.3), size * (0.8 + hc * 0.7))
+			part.Material = Enum.Material.Glacier
+			part.Color = groundCol:Lerp(Color3.fromRGB(222, 232, 238), 0.25)
+			tilt = 0.9
+		end
+	elseif archetype == "HazyAtmospheric" then
+		-- Titan: rounded water-ice cobbles like the Huygens landing site, rolled by methane rivers
+		part.Shape = Enum.PartType.Ball
+		part.Size = Vector3.new(size * (0.9 + ha * 0.35), size * (0.55 + hb * 0.25), size * (0.85 + hc * 0.35))
+		part.Material = Enum.Material.Slate
+		part.Color = groundCol:Lerp(Color3.fromRGB(150, 128, 98), 0.35)
+		sink = 0.2
+		tilt = 0.2
+	else
+		-- Cratered moons: angular ejecta boulders in the ground's own colour
+		part.Shape = Enum.PartType.Block
+		part.Size = Vector3.new(size * (0.8 + ha * 0.5), size * (0.55 + hb * 0.4), size * (0.7 + hc * 0.5))
+		part.Material = Enum.Material.Rock
+		part.Color = shadeCol(groundCol, 0.78 + hb * 0.35)
+	end
+	part.CastShadow = size > 1.6
+	return baseCF
+		* CFrame.Angles(0, hb * math.pi * 2, 0)
+		* CFrame.new(0, part.Size.Y * sink, 0)
+		* CFrame.Angles((ha - 0.5) * tilt, 0, (hc - 0.5) * tilt)
+end
+
 local function stylePropSlot(
 	slot: PropSlot,
 	archetype: string,
@@ -163,6 +242,8 @@ local function stylePropSlot(
 	h2: number,
 	h3: number
 )
+	slot.Trunk.CastShadow = true
+	slot.Top.CastShadow = true
 	if archetype == "Volcanic" or biomeId == "Lava" then
 		-- Dark basalt spires & glowing orange-red lava vents
 		local h = 9 + h2 * 13
@@ -399,20 +480,23 @@ function SurfacePropStreamer.ForceUpdateAt(pos: Vector3)
 	end
 	local centerDir = localPos.Unit
 
-	local cellsPerFace = math.clamp(math.floor((R * 1.57) / 42), 16, 96)
+	local archetype = body.Archetype or "Terrestrial"
+	local isMoonField = MOON_ARCH[archetype] == true
+	local cellsPerFace = if isMoonField
+		then math.clamp(math.floor((R * 1.57) / MOON_CELL), 16, 1600)
+		else math.clamp(math.floor((R * 1.57) / 42), 16, 96)
 	local faceIdx, cu, cv = unitDirToFaceUV(centerDir)
 	local cellStepUV = 2 / cellsPerFace
 	local baseIU = math.floor((cu + 1) / cellStepUV)
 	local baseIV = math.floor((cv + 1) / cellStepUV)
 
 	local bodySeed = (body.Seed or 17) * 0.13
-	local archetype = body.Archetype or "Terrestrial"
 	local isVerdant = (body.Id == "verdant_prime")
 	local spawnDir = (typeof(body.LocalSpawnDir) == "Vector3" and body.LocalSpawnDir.Unit) or Vector3.yAxis
 	local normalEps = math.clamp(0.55 / math.max(R, 100), 0.0006, 0.004)
 
 	local slotIdx = 1
-	local gridHalf = 3 -- 7x7 = 49 planet-local cells
+	local gridHalf = if isMoonField then MOON_GRID_HALF else 3 -- 11x11 on moons, 7x7 elsewhere
 
 	for dv = -gridHalf, gridHalf do
 		for du = -gridHalf, gridHalf do
@@ -439,7 +523,42 @@ function SurfacePropStreamer.ForceUpdateAt(pos: Vector3)
 					end
 				end
 
-				if clearPOI and h3 > 0.26 then
+				if isMoonField then
+					-- Two rocks per cell, each placed on its own ground sample: one main boulder
+					-- (mostly small, rarely big) and one piece of rubble
+					local surfR, groundCol, isOcean = planetMath.SampleSurface(body, sampleDir)
+					if not isOcean then
+						local normal = planetMath.SampleNormal(body, sampleDir, normalEps)
+						if normal:Dot(sampleDir) >= 0.6 then
+							local gc = if typeof(groundCol) == "Color3" then groundCol else Color3.fromRGB(110, 106, 100)
+							local tRight, tFwd = planetMath.GetTangentBasis(normal)
+							local baseCF = CFrame.fromMatrix(sampleDir * surfR, tRight, normal, -tFwd)
+							local big = if h3 > 0.94 then 6 + (h3 - 0.94) * 140 else 0
+							local size = 1.1 + (h2 ^ 2.6) * 7.5 + big
+							local slot = pool[slotIdx]
+							slot.Active = true
+							slot.LocalTrunkCF = styleMoonRock(slot.Trunk, archetype, gc, baseCF, size, h1, h2, h3)
+
+							local h4 = hash3(iu * 5 + 17, iv * 23 - 11 + bodySeed, faceIdx * 3 + 1)
+							local h5 = hash3(iv * 31 + 2, iu * 7 + bodySeed, faceIdx * 13 - 4)
+							local u2 = -1 + (iu + 0.1 + h4 * 0.8) * cellStepUV
+							local v2 = -1 + (iv + 0.1 + h5 * 0.8) * cellStepUV
+							local dir2 = planetMath.CubeFaceUVToUnitDir(faceIdx, u2, v2)
+							local r2, c2, ocean2 = planetMath.SampleSurface(body, dir2)
+							if not ocean2 then
+								local n2 = planetMath.SampleNormal(body, dir2, normalEps)
+								local a2, b2 = planetMath.GetTangentBasis(n2)
+								local cf2 = CFrame.fromMatrix(dir2 * r2, a2, n2, -b2)
+								local gc2 = if typeof(c2) == "Color3" then c2 else gc
+								slot.LocalTopCF = styleMoonRock(slot.Top, archetype, gc2, cf2, 0.7 + (h4 ^ 2) * 3.2, h5, h4, h1)
+							else
+								slot.Top.Transparency = 1
+								slot.LocalTopCF = baseCF
+							end
+							slotIdx += 1
+						end
+					end
+				elseif clearPOI and h3 > 0.26 then
 					local surfR, _, isOcean, _, biomeId = planetMath.SampleSurface(body, sampleDir)
 					if not isOcean then
 						local normal = planetMath.SampleNormal(body, sampleDir, normalEps)
@@ -586,7 +705,9 @@ function SurfacePropStreamer.Init(deps: any)
 	pcall(function()
 		RunService:UnbindFromRenderStep(RENDER_BIND_NAME)
 	end)
+	local lightingSvc = game:GetService("Lighting")
 	RunService:BindToRenderStep(RENDER_BIND_NAME, Enum.RenderPriority.First.Value + 8, function(_dt: number)
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then return end
 		stepProps()
 	end)
 end

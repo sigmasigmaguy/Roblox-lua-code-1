@@ -852,6 +852,8 @@ local function buildHeroPools()
 end
 
 -- Project all 30,000 stars directly into the 480x270 EditableImage buffer!
+local lastCanvasRedraw = 0
+local twinkleLUT: { [number]: number } = table.create(97)
 local function render30kStarfieldCanvas(
 	g: GalaxyGenerator.GalaxyData,
 	camPos: Vector3,
@@ -894,6 +896,9 @@ local function render30kStarfieldCanvas(
 	local count = g.Count
 
 	local tTwinkle = os.clock()
+	for k = 0, 96 do
+		twinkleLUT[k] = 0.88 + 0.22 * math.sin(tTwinkle * 2.4 + k * 0.65)
+	end
 	for i = 1, count do
 		local dx = posX[i] - cx
 		local dy = posY[i] - cy
@@ -906,8 +911,7 @@ local function render30kStarfieldCanvas(
 				local sy = math.floor(halfH - (dx * ux + dy * uy + dz * uz) * invZ)
 				if sy >= 1 and sy < h - 1 then
 					local dim = if (filterIdx == 0 or classIdx[i] == filterIdx) then 1.0 else 0.14
-					-- Subtle alive shimmer per star (fast deterministic phase)
-					local shimmer = 0.88 + 0.22 * math.sin(tTwinkle * 2.4 + (i % 97) * 0.65)
+					local shimmer = twinkleLUT[i % 97]
 					local distFade = math.clamp(2850 / (z + 520), 0.34, 1.15) * dim * shimmer
 					local ar = math.floor(colR[i] * distFade * 220)
 					local ag = math.floor(colG[i] * distFade * 220)
@@ -1034,7 +1038,13 @@ local function stepGalaxyRender(dt: number)
 	lastCenterX, lastCenterY, lastFocal = centerX, centerY, focal
 
 	-- 1. Project all 30,000 stars into the live EditableImage background canvas
-	render30kStarfieldCanvas(g, camPos, right, up, forward, centerXNorm, centerYNorm, focalNorm)
+	-- Full rate while dragging/zooming; throttle gentle idle orbit to ~20 Hz to save CPU
+	local nowCanvas = os.clock()
+	local camMovingFast = isDragging or math.abs(targetZoom - camZoom) > 1.5 or (targetFocus - camFocus).Magnitude > 1.5
+	if camMovingFast or (nowCanvas - lastCanvasRedraw >= 0.05) then
+		lastCanvasRedraw = nowCanvas
+		render30kStarfieldCanvas(g, camPos, right, up, forward, centerXNorm, centerYNorm, focalNorm)
+	end
 
 	-- 2. Refresh nearest hero star pool whenever camera focus or zoom shifts noticeably
 	if (camFocus - lastHeroQueryPos).Magnitude > 30 or math.abs(camZoom - lastHeroQueryZoom) > 60 then
@@ -2062,6 +2072,8 @@ function GalaxyMapController.Open()
 		return
 	end
 	isOpen = true
+	lastCanvasRedraw = 0
+	game:GetService("Lighting"):SetAttribute("GalaxyMapOpen", true)
 	playSfx("PlayMapOpen")
 
 	galaxyData = GalaxyGenerator.GetGalaxy(planetRegistry)
@@ -2112,6 +2124,7 @@ function GalaxyMapController.Close()
 		return
 	end
 	isOpen = false
+	game:GetService("Lighting"):SetAttribute("GalaxyMapOpen", false)
 	isDragging = false
 	hoveredStarIndex = nil
 	playSfx("PlayUIClick")

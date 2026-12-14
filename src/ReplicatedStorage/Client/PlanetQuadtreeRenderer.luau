@@ -1236,7 +1236,12 @@ end
 -- texture carries the albedo) in the same frame the texture is bound.
 local texBackoff = 8 -- seconds; doubles after each out-of-memory failure (up to 1 min), resets on success
 local function texWorker()
+	local lightingSvc = game:GetService("Lighting")
 	while true do
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then
+			task.wait(0.15)
+			continue
+		end
 		local best, bestS = nil, math.huge
 		-- tiles that must split come first: no new textures while any of them waits for memory
 		local urgentWaiting = false
@@ -2705,7 +2710,9 @@ function PlanetQuadtreeRenderer.Init(deps: { [string]: any }?)
 	end)
 
 	local lastErr = 0
+	local lightingSvc = game:GetService("Lighting")
 	RunService:BindToRenderStep("PlanetQuadtreeRendererStep", Enum.RenderPriority.Camera.Value + 2, function()
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then return end
 		local ok, err = pcall(renderStep)
 		if not ok and os.clock() - lastErr > 5 then
 			lastErr = os.clock()

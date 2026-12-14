@@ -1447,7 +1447,9 @@ function HUDController.Init(deps: { Inputs: Instance?, Remotes: any, PlanetRegis
 		end
 	end)
 
+	local lightingSvc = game:GetService("Lighting")
 	RunService.RenderStepped:Connect(function()
+		if lightingSvc:GetAttribute("GalaxyMapOpen") then return end
 		updateWaypointsAndRadar()
 		local now = os.clock()
 		if now - lastStarRefresh >= 0.25 then

@@ -1277,6 +1277,7 @@ function StarRenderer.Init(deps: { [string]: any }?)
 	isInitialized = true
 
 	renderConn = RunService.RenderStepped:Connect(function(dt: number)
+		if Lighting:GetAttribute("GalaxyMapOpen") then return end
 		local star = planetRegistry and planetRegistry.Star or currentStar
 		if not star then return end
 		if star ~= currentStar then
