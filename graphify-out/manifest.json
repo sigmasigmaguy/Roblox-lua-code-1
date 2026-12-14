@@ -1,0 +1,260 @@
+{
+  "default.project.json": {
+    "mtime": 1797127376.1098807,
+    "seen": 1797127574.9546344,
+    "ast_hash": "ab31c4e37ce7507c93de36e9db51967e",
+    "semantic_hash": "ab31c4e37ce7507c93de36e9db51967e"
+  },
+  "src/ReplicatedStorage/Client/AsteroidBeltRenderer.luau": {
+    "mtime": 1797127324.8887513,
+    "seen": 1797127574.9546459,
+    "ast_hash": "37a0d801733cb2699e26ab90db180aaa",
+    "semantic_hash": "37a0d801733cb2699e26ab90db180aaa"
+  },
+  "src/ReplicatedStorage/Client/AtmosphereController.luau": {
+    "mtime": 1797127324.898353,
+    "seen": 1797127574.95465,
+    "ast_hash": "100bde317d4974e6a714108514fb636d",
+    "semantic_hash": "100bde317d4974e6a714108514fb636d"
+  },
+  "src/ReplicatedStorage/Client/AtmosphereScatterRenderer.luau": {
+    "mtime": 1797127324.9048784,
+    "seen": 1797127574.9546528,
+    "ast_hash": "d98a1fa7bd3c952d1d3aaebf093c7fad",
+    "semantic_hash": "d98a1fa7bd3c952d1d3aaebf093c7fad"
+  },
+  "src/ReplicatedStorage/Client/AudioController.luau": {
+    "mtime": 1797127324.9104013,
+    "seen": 1797127574.954655,
+    "ast_hash": "c506e68fcc5ded034a6b58d628789d16",
+    "semantic_hash": "c506e68fcc5ded034a6b58d628789d16"
+  },
+  "src/ReplicatedStorage/Client/CameraOpticsController.luau": {
+    "mtime": 1797127324.9216151,
+    "seen": 1797127574.9546573,
+    "ast_hash": "2e0b05be2b2a7d472209a44a94f641fe",
+    "semantic_hash": "2e0b05be2b2a7d472209a44a94f641fe"
+  },
+  "src/ReplicatedStorage/Client/CelestialMeshFactory.luau": {
+    "mtime": 1797127324.931755,
+    "seen": 1797127574.9546607,
+    "ast_hash": "a7c3e44638d5eaf1021f8c99a65f56ef",
+    "semantic_hash": "a7c3e44638d5eaf1021f8c99a65f56ef"
+  },
+  "src/ReplicatedStorage/Client/ClientMain.client.luau": {
+    "mtime": 1797127324.9373083,
+    "seen": 1797127574.9546628,
+    "ast_hash": "20337044b36b5518f6a214bb29c1a4d6",
+    "semantic_hash": "20337044b36b5518f6a214bb29c1a4d6"
+  },
+  "src/ReplicatedStorage/Client/CloudRenderer.luau": {
+    "mtime": 1797127324.9444633,
+    "seen": 1797127574.9546654,
+    "ast_hash": "d88659679906f3f5c076733aed81bf2d",
+    "semantic_hash": "d88659679906f3f5c076733aed81bf2d"
+  },
+  "src/ReplicatedStorage/Client/FloraLibrary.luau": {
+    "mtime": 1797127324.9555645,
+    "seen": 1797127574.9546676,
+    "ast_hash": "44ab8929652fbec6fb62399205dd9b0c",
+    "semantic_hash": "44ab8929652fbec6fb62399205dd9b0c"
+  },
+  "src/ReplicatedStorage/Client/HUDController.luau": {
+    "mtime": 1797277434.8630178,
+    "seen": 1797277819.8937657,
+    "ast_hash": "6c219b22654bd483811d16ff92a8e978",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/LoadingController.luau": {
+    "mtime": 1797127324.9783578,
+    "seen": 1797127574.954674,
+    "ast_hash": "95ef7707b46355529a8b3e30f9c25a37",
+    "semantic_hash": "95ef7707b46355529a8b3e30f9c25a37"
+  },
+  "src/ReplicatedStorage/Client/LocalTerrainCollider.luau": {
+    "mtime": 1797127324.9824066,
+    "seen": 1797127574.9546762,
+    "ast_hash": "92281d9476f4b69cbeaa5b39b02a4a16",
+    "semantic_hash": "92281d9476f4b69cbeaa5b39b02a4a16"
+  },
+  "src/ReplicatedStorage/Client/OceanWaveRenderer.luau": {
+    "mtime": 1797127324.991987,
+    "seen": 1797127574.9546783,
+    "ast_hash": "9cb56e7664099ce2f63d3097071638db",
+    "semantic_hash": "9cb56e7664099ce2f63d3097071638db"
+  },
+  "src/ReplicatedStorage/Client/PlanetQuadtreeRenderer.luau": {
+    "mtime": 1797277750.2293692,
+    "seen": 1797277819.8937795,
+    "ast_hash": "ab6717ee64cfaa4f57fed779e1606815",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/ReferenceFrameController.luau": {
+    "mtime": 1797127325.0178382,
+    "seen": 1797127574.9546843,
+    "ast_hash": "56e48d43acd5fda2416737ebae0e7f01",
+    "semantic_hash": "56e48d43acd5fda2416737ebae0e7f01"
+  },
+  "src/ReplicatedStorage/Client/ScaledSpace.luau": {
+    "mtime": 1797127325.9728115,
+    "seen": 1797127574.9546862,
+    "ast_hash": "819bbcac377e61eb503728392356c95d",
+    "semantic_hash": "819bbcac377e61eb503728392356c95d"
+  },
+  "src/ReplicatedStorage/Client/ScannerController.luau": {
+    "mtime": 1797127325.022388,
+    "seen": 1797127574.9546888,
+    "ast_hash": "0a83e9700473786b0f25ac6190902dc0",
+    "semantic_hash": "0a83e9700473786b0f25ac6190902dc0"
+  },
+  "src/ReplicatedStorage/Client/SphericalCameraController.luau": {
+    "mtime": 1797127325.0283892,
+    "seen": 1797127574.9546912,
+    "ast_hash": "ceb993a5a734183c95e2a175237bb2fe",
+    "semantic_hash": "ceb993a5a734183c95e2a175237bb2fe"
+  },
+  "src/ReplicatedStorage/Client/SphericalGravityController.luau": {
+    "mtime": 1797127325.036307,
+    "seen": 1797127574.9546936,
+    "ast_hash": "078baab2460ac1511c7a9759f0f5db22",
+    "semantic_hash": "078baab2460ac1511c7a9759f0f5db22"
+  },
+  "src/ReplicatedStorage/Client/SphericalVoxelTerrainStreamer.luau": {
+    "mtime": 1797127325.0459306,
+    "seen": 1797127574.9546962,
+    "ast_hash": "b1288b981e35ee023da9a8a619e8ec7f",
+    "semantic_hash": "b1288b981e35ee023da9a8a619e8ec7f"
+  },
+  "src/ReplicatedStorage/Client/StarRenderer.luau": {
+    "mtime": 1797277750.219785,
+    "seen": 1797277819.8938024,
+    "ast_hash": "888e724b8bb29f488658c7e1af76eaf6",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/StarshipController.luau": {
+    "mtime": 1797127325.0636177,
+    "seen": 1797127574.9547026,
+    "ast_hash": "48e8fbde103146c9a3a609ada6be33f1",
+    "semantic_hash": "48e8fbde103146c9a3a609ada6be33f1"
+  },
+  "src/ReplicatedStorage/Client/SurfacePropStreamer.luau": {
+    "mtime": 1797127325.0741956,
+    "seen": 1797127574.9547045,
+    "ast_hash": "da1af3950aa63f1ed157d92bb841697b",
+    "semantic_hash": "da1af3950aa63f1ed157d92bb841697b"
+  },
+  "src/ReplicatedStorage/Client/TestingModeController.luau": {
+    "mtime": 1797277435.2222433,
+    "seen": 1797277819.893811,
+    "ast_hash": "d98fda9f2a7fc6cbb883f72e674cdeab",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/VolumetricCloudField.luau": {
+    "mtime": 1797127325.090336,
+    "seen": 1797127574.95471,
+    "ast_hash": "2309d487590e5ed30667a841bbcbda46",
+    "semantic_hash": "2309d487590e5ed30667a841bbcbda46"
+  },
+  "src/ReplicatedStorage/Shared/AstrophysicsConstants.luau": {
+    "mtime": 1797127326.4140797,
+    "seen": 1797127574.9547126,
+    "ast_hash": "8b2eaee9bb2a51ffe8c7eeb0e7a5216c",
+    "semantic_hash": "8b2eaee9bb2a51ffe8c7eeb0e7a5216c"
+  },
+  "src/ReplicatedStorage/Shared/AtmosphericScattering.luau": {
+    "mtime": 1797127325.0958693,
+    "seen": 1797127574.9547148,
+    "ast_hash": "39d034405ef8533da7e34f6758c075c4",
+    "semantic_hash": "39d034405ef8533da7e34f6758c075c4"
+  },
+  "src/ReplicatedStorage/Shared/OrbitalMechanics.luau": {
+    "mtime": 1797127325.101951,
+    "seen": 1797127574.9547172,
+    "ast_hash": "57f01a7ba58bf15d5cd7f524fb0b02a0",
+    "semantic_hash": "57f01a7ba58bf15d5cd7f524fb0b02a0"
+  },
+  "src/ReplicatedStorage/Shared/PlanetRegistry.luau": {
+    "mtime": 1797127325.1105516,
+    "seen": 1797127574.9547193,
+    "ast_hash": "d5b7bb9022fff48312457613a7fd1bfc",
+    "semantic_hash": "d5b7bb9022fff48312457613a7fd1bfc"
+  },
+  "src/ReplicatedStorage/Shared/Remotes.luau": {
+    "mtime": 1797127326.8733275,
+    "seen": 1797127574.9547215,
+    "ast_hash": "d15e494ae3c684484cf6fe06d9b29381",
+    "semantic_hash": "d15e494ae3c684484cf6fe06d9b29381"
+  },
+  "src/ReplicatedStorage/Shared/ShipConfig.luau": {
+    "mtime": 1797127327.2201626,
+    "seen": 1797127574.9547236,
+    "ast_hash": "228a0810211669c3c5484b9f9fced1bb",
+    "semantic_hash": "228a0810211669c3c5484b9f9fced1bb"
+  },
+  "src/ReplicatedStorage/Shared/SphericalPlanetMath.luau": {
+    "mtime": 1797127325.1241727,
+    "seen": 1797127574.954726,
+    "ast_hash": "fbfc6800fdbf9c30eebc40cd12e331fe",
+    "semantic_hash": "fbfc6800fdbf9c30eebc40cd12e331fe"
+  },
+  "src/ReplicatedStorage/Shared/StarPhysics.luau": {
+    "mtime": 1797127325.1302333,
+    "seen": 1797127574.954728,
+    "ast_hash": "5a3fc03484fcee0a6f875fabc2b6ba05",
+    "semantic_hash": "5a3fc03484fcee0a6f875fabc2b6ba05"
+  },
+  "src/ReplicatedStorage/Shared/SystemGenerator.luau": {
+    "mtime": 1797127325.1421895,
+    "seen": 1797127574.95473,
+    "ast_hash": "c13bcce6c7dfd9fd19c0ecbad024a2be",
+    "semantic_hash": "c13bcce6c7dfd9fd19c0ecbad024a2be"
+  },
+  "src/ServerScriptService/ServerMain.server.luau": {
+    "mtime": 1797127328.466676,
+    "seen": 1797127574.9547322,
+    "ast_hash": "93ea2cc600f3b3e221637f7b6e352ccd",
+    "semantic_hash": "93ea2cc600f3b3e221637f7b6e352ccd"
+  },
+  "src/ServerScriptService/Services/DiscoveryService.luau": {
+    "mtime": 1797127325.156317,
+    "seen": 1797127574.9547343,
+    "ast_hash": "c0fd55e57caf13e0dd134d6ae2b3551b",
+    "semantic_hash": "c0fd55e57caf13e0dd134d6ae2b3551b"
+  },
+  "src/ServerScriptService/Services/ProfileService.luau": {
+    "mtime": 1797127328.5513651,
+    "seen": 1797127574.9547365,
+    "ast_hash": "9970fb7ae4fe57dc9bd8e6f005d79cf6",
+    "semantic_hash": "9970fb7ae4fe57dc9bd8e6f005d79cf6"
+  },
+  "src/ServerScriptService/Services/ShipService.luau": {
+    "mtime": 1797127325.171389,
+    "seen": 1797127574.9547386,
+    "ast_hash": "95906d41b578e26d2164f824ae768a69",
+    "semantic_hash": "95906d41b578e26d2164f824ae768a69"
+  },
+  "src/ServerScriptService/Services/SolarSystemService.luau": {
+    "mtime": 1797127325.1767871,
+    "seen": 1797127574.9547415,
+    "ast_hash": "bc710eac375257d3f737a0f7e89f40fe",
+    "semantic_hash": "bc710eac375257d3f737a0f7e89f40fe"
+  },
+  "src/ServerScriptService/Tools/PlanetBuilder.luau": {
+    "mtime": 1797127325.1814957,
+    "seen": 1797127574.9547436,
+    "ast_hash": "2667cff9d962292794bb0c68ff95ef4a",
+    "semantic_hash": "2667cff9d962292794bb0c68ff95ef4a"
+  },
+  "src/ServerScriptService/Tools/ShipModelBuilder.luau": {
+    "mtime": 1797127325.1885097,
+    "seen": 1797127574.954746,
+    "ast_hash": "2b6625cd18dfe8a1ccc4120dfd27fdb6",
+    "semantic_hash": "2b6625cd18dfe8a1ccc4120dfd27fdb6"
+  },
+  "README.md": {
+    "mtime": 1797127376.8635845,
+    "seen": 1797127574.954748,
+    "ast_hash": "4744daa59673500e0b9d7c809a985ac0",
+    "semantic_hash": "4744daa59673500e0b9d7c809a985ac0"
+  }
+}
