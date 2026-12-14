@@ -21,17 +21,42 @@ local RunService = game:GetService("RunService")
 
 local StarRenderer = {}
 
-local PHOTO_SIZE = 256
-local CORONA_SIZE = 256
-local ATMO_GLARE_SIZE = 256
-local SHELL_W = 128
-local SHELL_H = 64
+local PHOTO_SIZE_LOW = 128
+local PHOTO_SIZE_HI = 384
+local CORONA_SIZE_LOW = 128
+local CORONA_SIZE_HI = 512
+local ATMO_GLARE_SIZE_LOW = 128
+local ATMO_GLARE_SIZE_HI = 384
+local SHELL_W_LOW, SHELL_H_LOW = 128, 64
+local SHELL_W_HI, SHELL_H_HI = 256, 128
+
+local PHOTO_SIZE = PHOTO_SIZE_LOW
+local CORONA_SIZE = CORONA_SIZE_LOW
+local ATMO_GLARE_SIZE = ATMO_GLARE_SIZE_LOW
+local SHELL_W = SHELL_W_LOW
+local SHELL_H = SHELL_H_LOW
+local starUpgradeToken = 0
 
 local MAX_RENDER_RADIUS = 980
 local STAR_DEPTH = 9000 -- fallback only (ScaledSpace.BodyK is used when available)
 local scaledSpaceMod: any = nil
 local MIN_RENDER_RADIUS = 40
-local ATMO_STAR_DEPTH = 2560
+-- In the air the disc and aureole are drawn in front of the 1000-stud sky dome (it used to sit behind
+-- the dome, which then had to open a see-through window round the sun: washed-out colour and a dark
+-- box). Distant hills hide it through terrainSunVisibility() instead of the depth buffer.
+-- 420, not 950: the dome is drawn in pieces whose sort depth is ~750-930 studs, so at 950 the sky
+-- was painted over the disc and the core vanished. Cloud puffs draw within 330, so they still cover it.
+local ATMO_STAR_DEPTH = 420
+-- The aureole is no longer veiled by the dome either: scale it so only the air right round the disc
+-- reaches white and the disc itself stays readable (tunable live via Lighting attribute StarGlareGain)
+local ATMO_GLARE_GAIN = 0.35
+-- Apparent size: the real Sun is 0.00465 AU in radius (0.27 deg from 1 AU). The game's star body is
+-- ~20x that; the true size only shows when flying close to the star.
+local SOLAR_RADIUS_AU = 0.00465047
+local APPARENT_SIZE_GAIN = 6 -- user's choice (2026-12-13): 4x the old 1.5x, so the core reads on a screen
+local ATMO_GLARE_OFFSET = 14
+-- angular radius (radians) of the disc as drawn this frame; the lens flare overlay sizes itself from it
+local apparentAngR = 0.0047 * 6
 local FLARE_PLUME_COUNT = 10
 
 local PHOTO_ROWS_BASE = 16
@@ -94,12 +119,12 @@ local regenConn: RBXScriptConnection? = nil
 local STAR_AXIAL_TILT = 0.12
 
 -- Photosphere colour lookup: Planck colour vs local temperature / Teff
-local GRAN_CONTRAST = 0.13
-local DISC_SPACE_BRIGHTNESS = 2.6
--- Naked eye vs analysis visor. Sunspots, faculae and granulation are far below what the unaided eye
--- can pick out of a blinding disc; the visor works as a solar filter: dimmer disc, no glare, full detail.
-local NAKED_GRAN = 0.22 -- granulation contrast left for the naked eye (just a hint of texture)
-local VISOR_DISC_BRIGHTNESS = 1.7 -- filtered disc stays under bloom so the spots read
+local GRAN_CONTRAST = 0.24
+local DISC_SPACE_BRIGHTNESS = 5.8
+-- Naked eye vs analysis visor: fiery plasma granulation & bright convective filaments read even
+-- without the visor; the visor acts as a solar filter revealing deep sunspot umbrae & faculae.
+local NAKED_GRAN = 0.58 -- vivid fiery convective plasma visible to the naked eye
+local VISOR_DISC_BRIGHTNESS = 2.1 -- filtered disc stays under bloom so the spots read
 local spotVis = 0 -- 0 = naked eye, 1 = visor (used by updatePhotosphereRows)
 local visorOn = false
 -- Physical brightness model
@@ -328,12 +353,12 @@ local function rebuildCoronaTexture(star: any)
 				local M = (0.32 + S * 0.95 + polar) * rays * fine
 				M = 1 + (M - 1) * smoothstep(1.0, 1.3, rr)
 
-				local Ic = B * M * 5.0
-				local glare = 0.05 * math.exp(-(rr - 1) * 0.9)
-				local chrom = 0.9 * math.exp(-((rho - 1.012) / 0.013) ^ 2)
+				local Ic = B * M * 6.4
+				local glare = 0.10 * math.exp(-(rr - 1) * 0.78)
+				local chrom = 1.15 * math.exp(-((rho - 1.012) / 0.015) ^ 2)
 				local tot = Ic + glare + chrom
-				local edge = smoothstep(1.0, 0.8, r)
-				local alpha = clamp01((1 - math.exp(-tot * 1.7)) * edge)
+				local edge = smoothstep(1.0, 0.78, r)
+				local alpha = clamp01((1 - math.exp(-tot * 1.95)) * edge)
 
 				local kw = smoothstep(1.0, 1.45, rr)
 				-- Thomson-scattered photospheric light: pearly white, warmer close to the limb
@@ -380,8 +405,10 @@ local function bakeAtmoGlareTexture()
 			else
 				local r = math.sqrt(r2)
 				-- Tight bright solar aureole + silky exponential Mie forward-scattering veil (zero spikes!)
-				local aureole = math.exp(-r * 7.2) * 0.92
-				local mieInner = math.exp(-r * 3.1) * 0.56
+				-- (inner terms strong: the sky right round a real sun is the brightest part of it, and this
+				-- also fills the sky dome's sun window so dark space or another world's rings can't show)
+				local aureole = math.exp(-r * 6.4) * 1.1
+				local mieInner = math.exp(-r * 2.9) * 0.72
 				local mieOuter = math.exp(-r * 1.45) * 0.24
 				local edgeCut = smoothstep(1.0, 0.58, r)
 				local alpha = clamp01((aureole + mieInner + mieOuter) * edgeCut)
@@ -584,9 +611,13 @@ local function updatePhotosphereRows(
 				local g2 = math.noise(lx * fineScale + seed + 19.3 - tFlow3, ly * fineScale + warp * 1.4, lz * fineScale + tFlow3)
 				local cell2 = math.sqrt(clamp01(math.abs(g2) * 2.45))
 
+				-- Fiery plasma filament ridges & hot convective bright-points
+				local filNoise = 1.0 - math.abs(math.noise(gx * 0.65 + seed + 37.1 - tFlow2, gy * 0.65 + tFlow1, gz * 0.65)) * 2.1
+				local plasmaFilament = math.pow(clamp01(filNoise), 2.4) * 0.24
+				local hotSparks = math.pow(clamp01(0.5 + 0.5 * math.noise(lx * fineScale * 1.35 + seed + tFlow3, ly * fineScale * 1.35, lz * fineScale * 1.35 - tFlow2)), 5.0) * 0.22
+
 				local superG = 0.5 + 0.5 * math.noise(lx * 2.4 + seed + 41.2, ly * 2.4, lz * 2.4 + tFlow2 * 0.4)
-				-- Granulation contrast on the real Sun is ~10-15 % rms; supergranulation a few %
-				local plasma = 1 + (((cell1 * 0.66 + cell2 * 0.34) - 0.55) * GRAN_CONTRAST + (superG - 0.5) * 0.06) * granK
+				local plasma = 1 + (((cell1 * 0.64 + cell2 * 0.36) - 0.52) * GRAN_CONTRAST + (superG - 0.5) * 0.08 + plasmaFilament + hotSparks) * granK
 
 				-- 2. Active-belt sunspot groups: dark umbra + radially striated penumbra + limb-bright faculae!
 				local latDist = (math.abs(ly) - 0.28) / 0.21
@@ -637,10 +668,18 @@ local function updatePhotosphereRows(
 				local cg = (lutG[i0 + 1] * (1 - fr) + lutG[i0 + 2] * fr) ^ sat * bright * lerpNum(1, WARM_G, warm)
 				local cb = (lutB[i0 + 1] * (1 - fr) + lutB[i0 + 2] * fr) ^ sat * bright * lerpNum(1, WARM_B, warm)
 				local heat = I
+				-- naked eye: the dazzled disc saturates to white (only the very limb keeps the star's warmth)
+				local wk = 0.72 * (1 - spotVis) * (1 - r2 * r2)
+				if wk > 0 then
+					local wv = math.min(bright * 1.08, 1)
+					cr += (wv - cr) * wk
+					cg += (wv - cg) * wk
+					cb += (wv - cb) * wk
+				end
 
-				-- Subtle warm chromospheric rim glow at r in [0.955, 1.0] + crisp anti-aliased limb feather
-				if r > 0.955 then
-					local rimT = smoothstep(0.955, 0.988, r) * 0.48 * lerpNum(0.3, 1, spotVis)
+				-- Subtle warm chromospheric rim glow at r in [0.945, 1.0] + crisp anti-aliased limb feather
+				if r > 0.945 then
+					local rimT = smoothstep(0.945, 0.986, r) * 0.62 * lerpNum(0.65, 1, spotVis)
 					cr = cr + (rimR - cr) * rimT
 					cg = cg + (rimG - cg) * rimT
 					cb = cb + (rimB - cb) * rimT
@@ -660,6 +699,129 @@ local function updatePhotosphereRows(
 	pcall(function()
 		photosphereEI:WritePixelsBuffer(Vector2.zero, Vector2.new(PHOTO_SIZE, PHOTO_SIZE), buf)
 	end)
+end
+
+-- Daytime sky: other worlds (globes, rings, cloud shells) sitting right next to the sun can't be seen
+-- through the bright aureole. They are drawn far behind the sky dome's sun window, so without this a
+-- backlit ring or moon showed as a dark streak/dot across the glare.
+local NEAR_SUN_FOLDERS = { "ClientPlanets", "ClientClouds" }
+local nearSunParts: { BasePart } = {}
+local nearSunScanAt = 0
+local nearSunFaded: { [BasePart]: number } = {}
+local function fadeBodiesNearSun(camPos: Vector3, toStarDir: Vector3, rStarAng: number, k: number)
+	local now = os.clock()
+	if now >= nearSunScanAt then
+		nearSunScanAt = now + 1.5
+		table.clear(nearSunParts)
+		for _, fname in ipairs(NEAR_SUN_FOLDERS) do
+			local f = workspace:FindFirstChild(fname)
+			if f then
+				for _, d in ipairs(f:GetDescendants()) do
+					if d:IsA("BasePart") then
+						nearSunParts[#nearSunParts + 1] = d
+					end
+				end
+			end
+		end
+	end
+	local window = math.max(rStarAng, 0.004) * 3.6
+	for _, p in ipairs(nearSunParts) do
+		local want = 0
+		if k > 0.01 and p.Parent then
+			local v = p.Position - camPos
+			local d = v.Magnitude
+			if d > 1 then
+				local angR = math.asin(math.min(p.Size.Magnitude * 0.5 / d, 1))
+				-- never the world underfoot (huge angular size)
+				if angR < 0.35 then
+					local ang = math.acos(math.clamp(v:Dot(toStarDir) / d, -1, 1)) - angR
+					want = k * smoothstep(window * 1.3, window * 0.75, ang)
+				end
+			end
+		end
+		local cur = nearSunFaded[p] or 0
+		if math.abs(want - cur) > 0.01 or (want == 0 and cur ~= 0) then
+			p.LocalTransparencyModifier = want
+			nearSunFaded[p] = if want > 0 then want else nil
+		end
+	end
+	for p in pairs(nearSunFaded) do
+		if not p.Parent then
+			nearSunFaded[p] = nil
+		end
+	end
+end
+
+-- Share of the sun's disc not hidden by the planet's terrain (0..1). Near ground draws in front of the
+-- disc by depth; beyond that the true surface height is marched along three lines through the disc.
+local planetMathMod: any = nil
+local occVis, occAt = 1, 0
+-- Live weather: the sun disc and its glare fade behind thick cloud (WeatherController.GetLight)
+local wxCtl: any = nil
+local function weatherSunK(): number
+	if wxCtl == nil then
+		local m = script.Parent:FindFirstChild("WeatherController")
+		local ok, r = false, nil
+		if m then
+			ok, r = pcall(require, m)
+		end
+		wxCtl = if ok then r else false
+	end
+	if wxCtl and wxCtl.GetLight then
+		local ok, k = pcall(wxCtl.GetLight)
+		if ok and type(k) == "number" then
+			return math.clamp(k, 0, 1)
+		end
+	end
+	return 1
+end
+
+local function terrainSunVisibility(body: any, camPos: Vector3, toStarDir: Vector3, localUp: Vector3, rStarAng: number): number
+	local now = os.clock()
+	if now < occAt then
+		return occVis
+	end
+	occAt = now + 0.15
+	local elev = math.asin(math.clamp(localUp:Dot(toStarDir), -1, 1))
+	if elev > rStarAng + 0.12 or not body or typeof(body.Center) ~= "Vector3" then
+		occVis = 1
+		return 1
+	end
+	if not planetMathMod then
+		planetMathMod = safeRequire("Shared", "SphericalPlanetMath")
+	end
+	if not planetMathMod or not planetMathMod.SampleRawRadius then
+		occVis = 1
+		return 1
+	end
+	local side = localUp:Cross(toStarDir)
+	side = if side.Magnitude < 1e-3 then Vector3.xAxis else side.Unit
+	local skyUp = side:Cross(toStarDir).Unit
+	if skyUp:Dot(localUp) < 0 then
+		skyUp = -skyUp
+	end
+	local floorR = body.OceanRadius or 0
+	local seen = 0
+	for _, o in ipairs({ -0.7, 0, 0.7 }) do
+		local dir = (toStarDir + skyUp * (o * rStarAng)).Unit
+		local blocked = false
+		local t = ATMO_STAR_DEPTH * 0.9
+		while t < 14000 do
+			local off = camPos + dir * t - body.Center
+			local r = off.Magnitude
+			local ok, sr = pcall(planetMathMod.SampleRawRadius, body, off / r)
+			if ok and type(sr) == "number" and r < math.max(sr, floorR) then
+				blocked = true
+				break
+			end
+			t *= 1.2
+		end
+		if not blocked then
+			seen += 1
+		end
+	end
+	occVis = seen / 3
+	return occVis
 end
 
 local function clearStarRig()
@@ -824,7 +986,7 @@ local function buildStarRig(star: any)
 	bb.Size = UDim2.new(1200, 0, 1200, 0)
 	bb.AlwaysOnTop = false
 	bb.LightInfluence = 0
-	bb.Brightness = 2.05 + flareAct * 0.55
+	bb.Brightness = 3.4 + flareAct * 0.95
 	bb.MaxDistance = math.huge
 	bb.Active = false
 	bb.Parent = sPart
@@ -943,10 +1105,124 @@ local function buildStarRig(star: any)
 			BaseSize = baseSize,
 		}
 	end
+
+	-- 7. Progressive High-Resolution Upgrade (starts fast at low-res, refines to crisp hi-res asynchronously)
+	starUpgradeToken += 1
+	local myToken = starUpgradeToken
+	task.spawn(function()
+		task.wait(0.6)
+		if myToken ~= starUpgradeToken or currentStar ~= star then return end
+
+		-- Upgrade 1: Photosphere 128 -> 384 (time-sliced so zero frame drop)
+		if PHOTO_SIZE < PHOTO_SIZE_HI and photoDiscImage then
+			local hiEI = meshFactory.CreateEditableImageSafe(PHOTO_SIZE_HI, PHOTO_SIZE_HI)
+			if hiEI and myToken == starUpgradeToken and currentStar == star then
+				local oldEI = photosphereEI
+				PHOTO_SIZE = PHOTO_SIZE_HI
+				photosphereEI = hiEI
+				photosphereBuf = buffer.create(PHOTO_SIZE_HI * PHOTO_SIZE_HI * 4)
+				local cam = workspace.CurrentCamera
+				local toDir = lastBakeToStarDir
+				local upV = lastBakeCamUp
+				local rightV = Vector3.xAxis
+				if cam then
+					local delta = (star.Center or Vector3.zero) - cam.CFrame.Position
+					if delta.Magnitude > 1 then toDir = delta.Unit end
+					rightV, upV = computeBillboardBasis(toDir, cam.CFrame.UpVector, cam.CFrame.RightVector)
+				end
+				for r0 = 0, PHOTO_SIZE_HI - 1, 24 do
+					if myToken ~= starUpgradeToken or currentStar ~= star then return end
+					local r1 = math.min(PHOTO_SIZE_HI - 1, r0 + 23)
+					updatePhotosphereRows(star, r0, r1, animTime, starSpinAngle, rightV, upV, toDir)
+					task.wait()
+				end
+				if photoDiscImage and photoDiscImage.Parent and myToken == starUpgradeToken then
+					local okBind = pcall(function()
+						(photoDiscImage :: ImageLabel).ImageContent = Content.fromObject(hiEI)
+					end)
+					if okBind and oldEI and oldEI ~= hiEI then
+						pcall(function() (oldEI :: EditableImage):Destroy() end)
+					end
+					photoRowCursor = 0
+				end
+			end
+		end
+
+		task.wait(0.35)
+		if myToken ~= starUpgradeToken or currentStar ~= star then return end
+
+		-- Upgrade 2: Corona 128 -> 512
+		if CORONA_SIZE < CORONA_SIZE_HI and streamerImage then
+			local hiCorona = meshFactory.CreateEditableImageSafe(CORONA_SIZE_HI, CORONA_SIZE_HI)
+			if hiCorona and myToken == starUpgradeToken and currentStar == star then
+				local oldCorona = coronaEI
+				CORONA_SIZE = CORONA_SIZE_HI
+				coronaEI = hiCorona
+				rebuildCoronaTexture(star)
+				if streamerImage and streamerImage.Parent and myToken == starUpgradeToken then
+					local okBind = pcall(function()
+						(streamerImage :: ImageLabel).ImageContent = Content.fromObject(hiCorona)
+					end)
+					if okBind and oldCorona and oldCorona ~= hiCorona then
+						pcall(function() (oldCorona :: EditableImage):Destroy() end)
+					end
+				end
+			end
+		end
+
+		task.wait(0.35)
+		if myToken ~= starUpgradeToken or currentStar ~= star then return end
+
+		-- Upgrade 3: Atmospheric Glare 128 -> 384
+		if ATMO_GLARE_SIZE < ATMO_GLARE_SIZE_HI and atmoGlareImage then
+			local hiGlare = meshFactory.CreateEditableImageSafe(ATMO_GLARE_SIZE_HI, ATMO_GLARE_SIZE_HI)
+			if hiGlare and myToken == starUpgradeToken and currentStar == star then
+				local oldGlare = atmoGlareEI
+				ATMO_GLARE_SIZE = ATMO_GLARE_SIZE_HI
+				atmoGlareEI = hiGlare
+				atmoGlareBaked = false
+				bakeAtmoGlareTexture()
+				if atmoGlareImage and atmoGlareImage.Parent and myToken == starUpgradeToken then
+					local okBind = pcall(function()
+						(atmoGlareImage :: ImageLabel).ImageContent = Content.fromObject(hiGlare)
+					end)
+					if okBind and oldGlare and oldGlare ~= hiGlare then
+						pcall(function() (oldGlare :: EditableImage):Destroy() end)
+					end
+				end
+			end
+		end
+
+		task.wait(0.35)
+		if myToken ~= starUpgradeToken or currentStar ~= star then return end
+
+		-- Upgrade 4: 3D Plasma Filament Shell 128x64 -> 256x128
+		if SHELL_W < SHELL_W_HI and filamentShellPart and filamentShellPart:IsA("MeshPart") then
+			local hiShell = meshFactory.CreateEditableImageSafe(SHELL_W_HI, SHELL_H_HI)
+			if hiShell and myToken == starUpgradeToken and currentStar == star then
+				local oldShell = filamentShellEI
+				SHELL_W, SHELL_H = SHELL_W_HI, SHELL_H_HI
+				filamentShellEI = hiShell
+				rebuildFilamentShellTexture(star)
+				if filamentShellPart and filamentShellPart.Parent and myToken == starUpgradeToken then
+					local okBind = pcall(function()
+						(filamentShellPart :: MeshPart).TextureContent = Content.fromObject(hiShell)
+					end)
+					if okBind and oldShell and oldShell ~= hiShell then
+						pcall(function() (oldShell :: EditableImage):Destroy() end)
+					end
+				end
+			end
+		end
+	end)
 end
 
 function StarRenderer.GetEclipseFactor(): number
 	return eclipseFactor
+end
+
+function StarRenderer.GetApparentAngularRadius(): number
+	return apparentAngR
 end
 
 function StarRenderer.GetStarDirectionFrom(pos: Vector3): Vector3
@@ -1017,6 +1293,8 @@ function StarRenderer.Init(deps: { [string]: any }?)
 		local toStar = starCenter - camPos
 		local starDist = math.max(toStar.Magnitude, trueR * 1.02)
 		local toStarDir = toStar / starDist
+		local realR = (star.RadiusSolar or 1) * SOLAR_RADIUS_AU * APPARENT_SIZE_GAIN * (star.AUToStuds or AU_REF)
+		local visR = trueR * lerpNum(math.min(realR / trueR, 1), 1, smoothstep(10 * trueR, 3 * trueR, starDist))
 
 		-- Physical brightness:
 		--  * the disc's surface brightness (radiance) goes as Teff^4 and does NOT change with distance
@@ -1056,7 +1334,7 @@ function StarRenderer.Init(deps: { [string]: any }?)
 		end
 
 		-- 1. Analytical solar eclipse occlusion against every spherical planet & moon
-		local rStarAng = math.asin(math.clamp(trueR / starDist, 0.0005, 0.999))
+		local rStarAng = math.asin(math.clamp(visR / starDist, 0.0005, 0.999))
 		local minVis = 1.0
 		local bodies = planetRegistry.Bodies or planetRegistry.Planets
 		if bodies then
@@ -1161,14 +1439,24 @@ function StarRenderer.Init(deps: { [string]: any }?)
 						sunT = clamp01((tr + tg + tb) / 3)
 						atmoTwilight = clamp01((0.85 - tb / math.max(tr, 1e-4)) / 0.75)
 						atmoDiscTint = chroma
-						atmoGlareTint = chroma:Lerp(Color3.new(1, 1, 1), 0.15 * (1 - atmoTwilight))
+						atmoGlareTint = chroma:Lerp(Color3.new(1, 1, 1), 0.45 * (1 - atmoTwilight))
 					end
 				end
 
 				-- Smooth horizon setting/rising behind planet limb when inside an atmosphere
 				if atmoAlpha > 0.05 then
-					local horizonVis = smoothstep(-0.07, 0.05, cosZ)
+					-- the horizon dips below level as you climb (sqrt(2h/R)): from a hilltop or a plane the
+					-- sun is still up at 0 deg elevation; terrainSunVisibility() handles the real skyline
+					local dipS = 0
+					if nearestBody and nearestBody.Radius then
+						dipS = math.min(math.sqrt(2 * math.max(surfDist or 0, 0) / math.max(nearestBody.Radius, 1)), 0.5)
+					end
+					local horizonVis = smoothstep(-0.07, 0.05, cosZ + dipS)
 					horizonFade = lerpNum(1.0, horizonVis, atmoAlpha)
+					-- hills and mountains between us and a low sun
+					horizonFade *= lerpNum(1, terrainSunVisibility(nearestBody, camPos, toStarDir, localUp, rStarAng), atmoAlpha)
+					-- clouds: a thin veil leaves a pale disc, a deck hides it
+					horizonFade *= lerpNum(1, weatherSunK() ^ 0.8, atmoAlpha)
 				end
 			end
 		end
@@ -1182,7 +1470,7 @@ function StarRenderer.Init(deps: { [string]: any }?)
 			kStar = scaledSpaceMod.BodyK(math.max(starDist - trueR, 1), trueR * 2)
 		end
 		local projDist = starDist * kStar
-		local rRender = trueR * kStar
+		local rRender = visR * kStar
 		if rRender > MAX_RENDER_RADIUS then
 			local shrink = MAX_RENDER_RADIUS / rRender
 			projDist *= shrink
@@ -1204,8 +1492,17 @@ function StarRenderer.Init(deps: { [string]: any }?)
 
 		local starCF = CFrame.new(renderPos) * CFrame.Angles(STAR_AXIAL_TILT, starSpinAngle, 0)
 		local hiddenByEclipse = (eclipseFactor < 0.015) or (horizonFade < 0.005)
-		local closeFactor = smoothstep(5.5 * trueR, 1.8 * trueR, starDist)
+		local closeFactor = smoothstep(12.0 * trueR, 2.2 * trueR, starDist)
 		local needsRescale = math.abs(rRender - lastRenderRadius) > 0.5
+
+		-- Alive fiery dimming & brightening (multi-harmonic solar convective breathing + flare surge)
+		local flareActNow = math.clamp(star.FlareActivity or 0.45, 0.1, 1.0)
+		local pulseAmp = 0.10 + 0.08 * flareActNow
+		local slowSwell = math.sin(animTime * 0.78) * 0.50
+		local midSurge = math.sin(animTime * 2.05 + 1.1) * 0.32
+		local plasmaShimmer = math.sin(animTime * 4.9 + 0.4) * math.sin(animTime * 1.45) * 0.18
+		local firePulse = 1 + pulseAmp * (slowSwell + midSurge + plasmaShimmer)
+		local coronaPulse = 1 + (pulseAmp * 1.6) * (slowSwell * 0.8 + midSurge * 0.7 + plasmaShimmer * 0.6)
 
 		if photospherePart then
 			photospherePart.CFrame = starCF
@@ -1225,17 +1522,30 @@ function StarRenderer.Init(deps: { [string]: any }?)
 			photoDiscPart.CFrame = CFrame.new(renderPos - toStarDir * (rRender * 0.04))
 			-- Slightly bloom apparent solar disc inside thick midday atmosphere; stay crisp at sunset & in space
 			local atmoDiscScale = 1.0 + atmoAlpha * (0.04 * (1 - atmoTwilight) + math.min(atmoHazeParam, 4) * 0.008)
-			local discDiam = rRender * 2.02 * atmoDiscScale
+			-- irradiation: a blinding source spreads past its true edge on the eye/sensor, so the unfiltered
+			-- core reads a little larger (never resolved: the glare stays on top). Off for the visor, a dim
+			-- low sun and eclipses (the Moon must cover the true disc).
+			local irr = 1 + lerpNum(0.8, 0.3 * sunT * sunT, atmoAlpha) * (1 - spotVis) * smoothstep(0.97, 1, eclipseFactor)
+			local discDiam = rRender * 2.02 * atmoDiscScale * irr
+			apparentAngR = math.atan(discDiam * 0.5 / math.max(projDist, 1))
 			photoDiscBillboard.Size = UDim2.new(discDiam, 0, discDiam, 0)
 			-- In space keep the disc below clipping so limb darkening and granulation read; through air
 			-- it scales with the transmitted flux
 			-- low sun: the dimmed, reddened disc should read as a distinct disc inside its aureole
-			local airBright = lerpNum(9.5, 3.4, atmoTwilight) * (0.25 + 0.75 * math.sqrt(sunT))
-			local nakedBright = lerpNum(DISC_SPACE_BRIGHTNESS, airBright, atmoAlpha) * discGain
+			local airBright = lerpNum(22, 5.2, atmoTwilight) * (0.28 + 0.72 * math.sqrt(sunT))
+			local nakedBright = lerpNum(DISC_SPACE_BRIGHTNESS, airBright, atmoAlpha) * discGain * firePulse
 			-- the filter cuts the disc to well under bloom (scaled by transmittance so a sunset disc is dimmer)
-			local visorBright = VISOR_DISC_BRIGHTNESS * lerpNum(1, 0.35 + 0.65 * math.sqrt(sunT), atmoAlpha)
+			local visorBright = VISOR_DISC_BRIGHTNESS * lerpNum(1, 0.35 + 0.65 * math.sqrt(sunT), atmoAlpha) * lerpNum(1, firePulse, 0.4)
 			photoDiscBillboard.Brightness = lerpNum(nakedBright, visorBright, spotVis)
-			photoDiscImage.ImageColor3 = Color3.new(1, 1, 1):Lerp(atmoDiscTint, atmoAlpha * 0.9)
+			-- a high sun reads white-hot; the transmitted colour shows as it sinks
+			-- (a low sun crosses a long air path: deepen the transmitted colour so the disc goes amber/red)
+			-- (a sunset sun is a yellow-white core with an orange rim, never blood red: keep some green and
+			-- blue in the tint; the texture's warm limb supplies the rim)
+			local lowSun = clamp01(1 - sunT)
+			local dc = normalizeChromaticity(atmoDiscTint)
+			local discTint = Color3.new(1, math.max(dc.G, 0.6), math.max(dc.B, 0.3))
+			local tintK = atmoAlpha * math.min(0.36 + 0.6 * atmoTwilight + 0.6 * lowSun, 0.85)
+			photoDiscImage.ImageColor3 = Color3.new(1, 1, 1):Lerp(discTint, tintK)
 
 			if hiddenByEclipse then
 				photoDiscImage.ImageTransparency = 1
@@ -1257,36 +1567,41 @@ function StarRenderer.Init(deps: { [string]: any }?)
 			if hiddenByEclipse or shellVis < 0.01 then
 				filamentShellPart.Transparency = 1.0
 			else
-				filamentShellPart.Transparency = lerpNum(1.0, 0.55, shellVis)
+				local shellGlow = clamp01(shellVis * lerpNum(0.85, 1.18, clamp01((firePulse - 0.85) / 0.3)))
+				filamentShellPart.Transparency = lerpNum(1.0, 0.40, shellGlow)
 			end
 		end
 
 		-- 6. Deep-Space Helmet-Streamer Corona <-> Atmospheric Mie Sun-Glare Crossfade
-		local flarePulse = 1 + 0.032 * math.sin(animTime * 2.2)
+		local flareScalePulse = 1 + 0.055 * (slowSwell * 0.7 + midSurge * 0.55)
 		if streamerPart and streamerBillboard and streamerImage then
 			streamerPart.CFrame = CFrame.new(renderPos + toStarDir * (rRender * 0.35))
-			local bbSize = rRender * CORONA_SPAN * flarePulse
+			local bbSize = rRender * CORONA_SPAN * flareScalePulse
 			streamerBillboard.Size = UDim2.new(bbSize, 0, bbSize, 0)
+			streamerBillboard.Brightness = (3.4 + flareActNow * 0.95) * coronaPulse
 			local spaceFade = math.pow(1 - atmoAlpha, 1.4)
 			-- the corona is always there; the glare that hides it is the photosphere, so it holds up
 			-- (slightly brighter, relatively) during an eclipse
-			local coronaVis = spaceFade * (0.85 + 0.15 * (1 - eclipseFactor)) * horizonFade
+			local coronaVis = spaceFade * (0.88 + 0.12 * (1 - eclipseFactor)) * horizonFade
 				* lerpNum(1, 0.35, spotVis) -- the solar filter blocks most of the faint corona
-			streamerImage.ImageTransparency = math.clamp(1 - coronaVis * 0.96, 0.04, 1.0)
+			streamerImage.ImageTransparency = math.clamp(1 - coronaVis * 0.97, 0.03, 1.0)
 		end
 
 		if atmoGlarePart and atmoGlareBillboard and atmoGlareImage then
-			atmoGlarePart.CFrame = CFrame.new(renderPos + toStarDir * (rRender * 0.45))
+			local gOff = if atmoAlpha > 0.02 then math.min(rRender * 0.45, ATMO_GLARE_OFFSET) else rRender * 0.45
+			atmoGlarePart.CFrame = CFrame.new(renderPos + toStarDir * gOff)
 			if atmoAlpha > 0.002 and horizonFade > 0.005 then
 				local glareMul = 4.6 + math.clamp(atmoGlareParam, 0, 1.5) * 1.55
 					+ math.clamp(atmoHazeParam, 0, 5.5) * 0.40
 					+ atmoTwilight * 1.35
 				-- aureole size and strength follow the light actually arriving (L/d^2, times transmittance)
-				local gSize = rRender * glareMul * (0.8 + 0.2 * fluxGain)
+				-- sized in angle, not by the disc (a real aureole spans degrees round a 0.27-degree sun)
+				local gSize = projDist * 2 * math.tan(math.rad(0.62) * glareMul) * (0.8 + 0.2 * fluxGain)
 				atmoGlareBillboard.Size = UDim2.new(gSize, 0, gSize, 0)
 				-- aureole (Mie forward scattering) scales with the transmitted flux
-				atmoGlareBillboard.Brightness = (4.0 + (1 - atmoTwilight) * 3.0 + math.min(atmoGlareParam, 1.2) * 1.5) * (0.3 + 0.7 * sunT)
-					* fluxGain * math.sqrt(colourComp)
+				local gg = Lighting:GetAttribute("StarGlareGain")
+				atmoGlareBillboard.Brightness = (6.8 + (1 - atmoTwilight) * 5.4 + math.min(atmoGlareParam, 1.2) * 1.5) * (0.3 + 0.7 * sunT)
+					* fluxGain * math.sqrt(colourComp) * (if type(gg) == "number" then gg else ATMO_GLARE_GAIN) * lerpNum(1, firePulse, 0.55)
 				atmoGlareImage.ImageColor3 = atmoGlareTint
 				local atmoGlareVis = atmoAlpha * (0.45 + 0.55 * eclipseFactor) * horizonFade
 					* (0.72 + 0.28 * clamp01(atmoGlareParam + atmoTwilight * 0.45)) * (0.55 + 0.45 * sunT)
@@ -1296,6 +1611,8 @@ function StarRenderer.Init(deps: { [string]: any }?)
 				atmoGlareImage.ImageTransparency = 1.0
 			end
 		end
+
+		fadeBodiesNearSun(camPos, toStarDir, rStarAng, atmoAlpha * horizonFade)
 
 		-- 7. Close-Up 3D Limb Spicule & Coronal Eruption Jets
 		local plumeVis = closeFactor * (1 - atmoAlpha) * eclipseFactor * horizonFade
@@ -1319,7 +1636,7 @@ function StarRenderer.Init(deps: { [string]: any }?)
 			end
 			if plumesActive then
 				plume.Emitter.Enabled = true
-				plume.Emitter.Rate = plume.BaseRate * plumeVis
+				plume.Emitter.Rate = plume.BaseRate * plumeVis * coronaPulse
 			else
 				if plume.Emitter.Enabled then
 					plume.Emitter.Enabled = false

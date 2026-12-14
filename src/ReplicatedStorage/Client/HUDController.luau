@@ -10,6 +10,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 local HUDController = {}
 local LocalPlayer = Players.LocalPlayer
@@ -36,10 +37,12 @@ local locationAccentBar: Frame? = nil
 local unitsValueLabel: TextLabel? = nil
 local discoveriesValueLabel: TextLabel? = nil
 
--- Host Star & Reference Frame strip
+-- Host Star & Reference Frame strip (optional F3 telemetry overlay, hidden by default)
+local starStripFrame: Frame? = nil
 local starDot: Frame? = nil
 local starBadgeLabel: TextLabel? = nil
 local frameBadgeLabel: TextLabel? = nil
+local showTelemetryStrip = false
 
 -- Banner & Toasts
 local bannerFrame: Frame? = nil
@@ -237,16 +240,16 @@ local function createHintChip(parent: Instance, action: InputAction?, labelText:
 	local chip = Instance.new("Frame")
 	chip.Name = "Hint_" .. labelText
 	chip.AutomaticSize = Enum.AutomaticSize.X
-	chip.Size = UDim2.fromOffset(0, 30)
+	chip.Size = UDim2.fromOffset(0, 26)
 	chip.BackgroundColor3 = COLOR_BG
-	chip.BackgroundTransparency = 0.28
+	chip.BackgroundTransparency = 0.52
 	chip.LayoutOrder = layoutOrder
 	chip.Parent = parent
-	addCorner(chip, 8)
-	addStroke(chip, COLOR_ACCENT, 0.72, 1)
+	addCorner(chip, 13)
+	addStroke(chip, COLOR_TEXT, 0.88, 1)
 
 	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingLeft = UDim.new(0, 6)
 	pad.PaddingRight = UDim.new(0, 10)
 	pad.Parent = chip
 
@@ -259,14 +262,13 @@ local function createHintChip(parent: Instance, action: InputAction?, labelText:
 
 	local badge = Instance.new("Frame")
 	badge.Name = "KeyBadge"
-	badge.Size = UDim2.fromOffset(26, 20)
+	badge.Size = UDim2.fromOffset(20, 18)
 	badge.AutomaticSize = Enum.AutomaticSize.X
-	badge.BackgroundColor3 = COLOR_BG_ALT
-	badge.BackgroundTransparency = 0.1
+	badge.BackgroundColor3 = COLOR_TEXT
+	badge.BackgroundTransparency = 0.88
 	badge.LayoutOrder = 1
 	badge.Parent = chip
-	addCorner(badge, 5)
-	addStroke(badge, COLOR_ACCENT, 0.45, 1)
+	addCorner(badge, 9)
 
 	local badgePad = Instance.new("UIPadding")
 	badgePad.PaddingLeft = UDim.new(0, 6)
@@ -340,11 +342,11 @@ local function createHintChip(parent: Instance, action: InputAction?, labelText:
 	local desc = Instance.new("TextLabel")
 	desc.Name = "Label"
 	desc.AutomaticSize = Enum.AutomaticSize.X
-	desc.Size = UDim2.fromOffset(0, 20)
+	desc.Size = UDim2.fromOffset(0, 18)
 	desc.BackgroundTransparency = 1
 	desc.Text = labelText
-	desc.TextColor3 = COLOR_TEXT
-	desc.TextSize = 12
+	desc.TextColor3 = COLOR_MUTED
+	desc.TextSize = 11
 	desc.Font = Enum.Font.GothamMedium
 	desc.LayoutOrder = 2
 	desc.Parent = chip
@@ -694,23 +696,23 @@ local function buildUI(inputsFolder: Instance?)
 	wpLayer.Parent = gui
 	waypointLayer = wpLayer
 
-	-- 1. Top-Center Explorer Bar
+	-- 1. Top-Left Minimal Location Plate (clean, airy, zero debug clutter)
 	local topBar = Instance.new("Frame")
 	topBar.Name = "ExplorerBar"
-	topBar.AnchorPoint = Vector2.new(0.5, 0)
-	topBar.Position = UDim2.new(0.5, 0, 0, 14)
-	topBar.Size = UDim2.fromOffset(560, 50)
+	topBar.AnchorPoint = Vector2.new(0, 0)
+	topBar.Position = UDim2.new(0, 22, 0, 18)
+	topBar.Size = UDim2.fromOffset(252, 46)
 	topBar.BackgroundColor3 = COLOR_BG
-	topBar.BackgroundTransparency = 0.22
+	topBar.BackgroundTransparency = 0.46
 	topBar.ZIndex = 5
 	topBar.Parent = gui
-	addCorner(topBar, 12)
-	addStroke(topBar, COLOR_ACCENT, 0.65, 1)
+	addCorner(topBar, 10)
+	addStroke(topBar, COLOR_TEXT, 0.88, 1)
 
 	local accentBar = Instance.new("Frame")
 	accentBar.Name = "AccentLine"
-	accentBar.Position = UDim2.new(0, 12, 0, 9)
-	accentBar.Size = UDim2.fromOffset(4, 32)
+	accentBar.Position = UDim2.new(0, 12, 0, 10)
+	accentBar.Size = UDim2.fromOffset(3, 26)
 	accentBar.BackgroundColor3 = COLOR_ACCENT
 	accentBar.BorderSizePixel = 0
 	accentBar.Parent = topBar
@@ -720,11 +722,11 @@ local function buildUI(inputsFolder: Instance?)
 	local locTitle = Instance.new("TextLabel")
 	locTitle.Name = "LocationName"
 	locTitle.Position = UDim2.fromOffset(24, 6)
-	locTitle.Size = UDim2.fromOffset(245, 22)
+	locTitle.Size = UDim2.fromOffset(216, 20)
 	locTitle.BackgroundTransparency = 1
 	locTitle.Text = "VERDANT PRIME"
 	locTitle.TextColor3 = COLOR_TEXT
-	locTitle.TextSize = 16
+	locTitle.TextSize = 15
 	locTitle.Font = Enum.Font.GothamBold
 	locTitle.TextXAlignment = Enum.TextXAlignment.Left
 	locTitle.TextTruncate = Enum.TextTruncate.AtEnd
@@ -733,74 +735,81 @@ local function buildUI(inputsFolder: Instance?)
 
 	local locSub = Instance.new("TextLabel")
 	locSub.Name = "LocationSub"
-	locSub.Position = UDim2.fromOffset(24, 27)
-	locSub.Size = UDim2.fromOffset(245, 16)
+	locSub.Position = UDim2.fromOffset(24, 26)
+	locSub.Size = UDim2.fromOffset(216, 14)
 	locSub.BackgroundTransparency = 1
 	locSub.Text = "TERRESTRIAL SURFACE"
 	locSub.TextColor3 = COLOR_MUTED
-	locSub.TextSize = 11
+	locSub.TextSize = 10
 	locSub.Font = Enum.Font.GothamMedium
 	locSub.TextXAlignment = Enum.TextXAlignment.Left
 	locSub.TextTruncate = Enum.TextTruncate.AtEnd
 	locSub.Parent = topBar
 	locationSubLabel = locSub
 
-	local unitsPill = Instance.new("Frame")
-	unitsPill.Name = "UnitsPill"
-	unitsPill.AnchorPoint = Vector2.new(1, 0.5)
-	unitsPill.Position = UDim2.new(1, -148, 0.5, 0)
-	unitsPill.Size = UDim2.fromOffset(124, 32)
-	unitsPill.BackgroundColor3 = COLOR_BG_ALT
-	unitsPill.BackgroundTransparency = 0.2
-	unitsPill.Parent = topBar
-	addCorner(unitsPill, 8)
-	addStroke(unitsPill, COLOR_GOLD, 0.65, 1)
+	-- 1A. Top-Right Compact Explorer Status Pill (tucked neatly left of subtle F2 icon)
+	local statusPill = Instance.new("Frame")
+	statusPill.Name = "ExplorerStatusPill"
+	statusPill.AnchorPoint = Vector2.new(1, 0)
+	statusPill.Position = UDim2.new(1, -62, 0, 18)
+	statusPill.Size = UDim2.fromOffset(196, 34)
+	statusPill.BackgroundColor3 = COLOR_BG
+	statusPill.BackgroundTransparency = 0.46
+	statusPill.ZIndex = 5
+	statusPill.Parent = gui
+	addCorner(statusPill, 10)
+	addStroke(statusPill, COLOR_TEXT, 0.88, 1)
 
 	local unitsLbl = Instance.new("TextLabel")
 	unitsLbl.Name = "UnitsValue"
-	unitsLbl.Size = UDim2.fromScale(1, 1)
+	unitsLbl.Position = UDim2.fromOffset(12, 0)
+	unitsLbl.Size = UDim2.fromOffset(82, 34)
 	unitsLbl.BackgroundTransparency = 1
 	unitsLbl.Text = "500 u"
 	unitsLbl.TextColor3 = COLOR_GOLD
-	unitsLbl.TextSize = 14
+	unitsLbl.TextSize = 13
 	unitsLbl.Font = Enum.Font.GothamBold
-	unitsLbl.Parent = unitsPill
+	unitsLbl.TextXAlignment = Enum.TextXAlignment.Left
+	unitsLbl.Parent = statusPill
 	unitsValueLabel = unitsLbl
 
-	local discPill = Instance.new("Frame")
-	discPill.Name = "DiscoveriesPill"
-	discPill.AnchorPoint = Vector2.new(1, 0.5)
-	discPill.Position = UDim2.new(1, -12, 0.5, 0)
-	discPill.Size = UDim2.fromOffset(128, 32)
-	discPill.BackgroundColor3 = COLOR_BG_ALT
-	discPill.BackgroundTransparency = 0.2
-	discPill.Parent = topBar
-	addCorner(discPill, 8)
-	addStroke(discPill, COLOR_ACCENT, 0.65, 1)
+	local statusDiv = Instance.new("Frame")
+	statusDiv.AnchorPoint = Vector2.new(0.5, 0.5)
+	statusDiv.Position = UDim2.new(0.5, 2, 0.5, 0)
+	statusDiv.Size = UDim2.fromOffset(1, 16)
+	statusDiv.BackgroundColor3 = COLOR_TEXT
+	statusDiv.BackgroundTransparency = 0.85
+	statusDiv.BorderSizePixel = 0
+	statusDiv.Parent = statusPill
 
 	local discLbl = Instance.new("TextLabel")
 	discLbl.Name = "DiscoveriesValue"
-	discLbl.Size = UDim2.fromScale(1, 1)
+	discLbl.AnchorPoint = Vector2.new(1, 0)
+	discLbl.Position = UDim2.new(1, -12, 0, 0)
+	discLbl.Size = UDim2.fromOffset(84, 34)
 	discLbl.BackgroundTransparency = 1
-	discLbl.Text = "SCANS: 0"
+	discLbl.Text = "0 SCANS"
 	discLbl.TextColor3 = COLOR_ACCENT
-	discLbl.TextSize = 13
+	discLbl.TextSize = 12
 	discLbl.Font = Enum.Font.GothamBold
-	discLbl.Parent = discPill
+	discLbl.TextXAlignment = Enum.TextXAlignment.Right
+	discLbl.Parent = statusPill
 	discoveriesValueLabel = discLbl
 
-	-- 1B. Host Star Spectral Class + Active Reference Frame Sub-Strip
+	-- 1B. Optional Telemetry Sub-Strip (hidden by default; toggle with F3)
 	local starStrip = Instance.new("Frame")
 	starStrip.Name = "StarTelemetryStrip"
 	starStrip.AnchorPoint = Vector2.new(0.5, 0)
-	starStrip.Position = UDim2.new(0.5, 0, 0, 68)
-	starStrip.Size = UDim2.fromOffset(560, 24)
+	starStrip.Position = UDim2.new(0.5, 0, 0, 18)
+	starStrip.Size = UDim2.fromOffset(440, 26)
 	starStrip.BackgroundColor3 = COLOR_BG
-	starStrip.BackgroundTransparency = 0.32
+	starStrip.BackgroundTransparency = 0.42
+	starStrip.Visible = showTelemetryStrip
 	starStrip.ZIndex = 5
 	starStrip.Parent = gui
-	addCorner(starStrip, 7)
-	addStroke(starStrip, COLOR_ACCENT, 0.78, 1)
+	addCorner(starStrip, 8)
+	addStroke(starStrip, COLOR_TEXT, 0.86, 1)
+	starStripFrame = starStrip
 
 	local sDot = Instance.new("Frame")
 	sDot.Name = "StarColorDot"
@@ -921,54 +930,54 @@ local function buildUI(inputsFolder: Instance?)
 	addStroke(pVig, COLOR_PULSE, 0.35, 6)
 	pulseVignette = pVig
 
-	-- 5. Upgraded Starship Flight Telemetry Panel
+	-- 5. Sleek Starship Flight Instrument Bar (minimal, airy, context-sensitive)
 	local fPanel = Instance.new("Frame")
 	fPanel.Name = "FlightTelemetry"
 	fPanel.AnchorPoint = Vector2.new(0.5, 1)
-	fPanel.Position = UDim2.new(0.5, 0, 1, -56)
-	fPanel.Size = UDim2.fromOffset(470, 86)
+	fPanel.Position = UDim2.new(0.5, 0, 1, -50)
+	fPanel.Size = UDim2.fromOffset(386, 62)
 	fPanel.BackgroundColor3 = COLOR_BG
-	fPanel.BackgroundTransparency = 0.22
+	fPanel.BackgroundTransparency = 0.42
 	fPanel.Visible = false
 	fPanel.ZIndex = 5
 	fPanel.Parent = gui
 	addCorner(fPanel, 12)
-	addStroke(fPanel, COLOR_ACCENT, 0.58, 1)
+	addStroke(fPanel, COLOR_TEXT, 0.86, 1)
 	flightPanel = fPanel
 
 	local spdLbl = Instance.new("TextLabel")
 	spdLbl.Name = "SpeedValue"
-	spdLbl.Position = UDim2.fromOffset(16, 8)
-	spdLbl.Size = UDim2.fromOffset(120, 24)
+	spdLbl.Position = UDim2.fromOffset(18, 10)
+	spdLbl.Size = UDim2.fromOffset(110, 24)
 	spdLbl.BackgroundTransparency = 1
 	spdLbl.Text = "0 u/s"
 	spdLbl.TextColor3 = COLOR_TEXT
-	spdLbl.TextSize = 20
+	spdLbl.TextSize = 19
 	spdLbl.Font = Enum.Font.GothamBold
 	spdLbl.TextXAlignment = Enum.TextXAlignment.Left
 	spdLbl.Parent = fPanel
 	speedValueLabel = spdLbl
 
 	local spdCap = Instance.new("TextLabel")
-	spdCap.Position = UDim2.fromOffset(16, 33)
-	spdCap.Size = UDim2.fromOffset(120, 14)
+	spdCap.Position = UDim2.fromOffset(18, 35)
+	spdCap.Size = UDim2.fromOffset(110, 14)
 	spdCap.BackgroundTransparency = 1
-	spdCap.Text = "REL VELOCITY"
+	spdCap.Text = "VELOCITY"
 	spdCap.TextColor3 = COLOR_MUTED
 	spdCap.TextSize = 9
-	spdCap.Font = Enum.Font.GothamBold
+	spdCap.Font = Enum.Font.GothamMedium
 	spdCap.TextXAlignment = Enum.TextXAlignment.Left
 	spdCap.Parent = fPanel
 
 	local altLbl = Instance.new("TextLabel")
 	altLbl.Name = "AltitudeValue"
 	altLbl.AnchorPoint = Vector2.new(1, 0)
-	altLbl.Position = UDim2.new(1, -16, 0, 8)
-	altLbl.Size = UDim2.fromOffset(120, 24)
+	altLbl.Position = UDim2.new(1, -18, 0, 10)
+	altLbl.Size = UDim2.fromOffset(110, 24)
 	altLbl.BackgroundTransparency = 1
 	altLbl.Text = "0 u"
 	altLbl.TextColor3 = COLOR_TEXT
-	altLbl.TextSize = 20
+	altLbl.TextSize = 19
 	altLbl.Font = Enum.Font.GothamBold
 	altLbl.TextXAlignment = Enum.TextXAlignment.Right
 	altLbl.Parent = fPanel
@@ -976,77 +985,79 @@ local function buildUI(inputsFolder: Instance?)
 
 	local altCap = Instance.new("TextLabel")
 	altCap.AnchorPoint = Vector2.new(1, 0)
-	altCap.Position = UDim2.new(1, -16, 0, 33)
-	altCap.Size = UDim2.fromOffset(120, 14)
+	altCap.Position = UDim2.new(1, -18, 0, 35)
+	altCap.Size = UDim2.fromOffset(110, 14)
 	altCap.BackgroundTransparency = 1
 	altCap.Text = "ALTITUDE"
 	altCap.TextColor3 = COLOR_MUTED
 	altCap.TextSize = 9
-	altCap.Font = Enum.Font.GothamBold
+	altCap.Font = Enum.Font.GothamMedium
 	altCap.TextXAlignment = Enum.TextXAlignment.Right
 	altCap.Parent = fPanel
 
 	local stateBadge = Instance.new("TextLabel")
 	stateBadge.Name = "ShipStateBadge"
 	stateBadge.AnchorPoint = Vector2.new(0.5, 0)
-	stateBadge.Position = UDim2.new(0.5, 0, 0, 8)
-	stateBadge.Size = UDim2.fromOffset(130, 26)
+	stateBadge.Position = UDim2.new(0.5, 0, 0, 10)
+	stateBadge.Size = UDim2.fromOffset(118, 22)
 	stateBadge.BackgroundColor3 = COLOR_BG_ALT
-	stateBadge.BackgroundTransparency = 0.15
+	stateBadge.BackgroundTransparency = 0.45
 	stateBadge.Text = "LANDED"
 	stateBadge.TextColor3 = COLOR_ACCENT
-	stateBadge.TextSize = 12
+	stateBadge.TextSize = 11
 	stateBadge.Font = Enum.Font.GothamBold
 	stateBadge.Parent = fPanel
-	addCorner(stateBadge, 7)
-	shipStateStroke = addStroke(stateBadge, COLOR_ACCENT, 0.4, 1)
+	addCorner(stateBadge, 11)
+	shipStateStroke = addStroke(stateBadge, COLOR_ACCENT, 0.72, 1)
 	shipStateLabel = stateBadge
 
 	local landLbl = Instance.new("TextLabel")
 	landLbl.Name = "LandingStatus"
 	landLbl.AnchorPoint = Vector2.new(0.5, 0)
-	landLbl.Position = UDim2.new(0.5, 0, 0, 36)
-	landLbl.Size = UDim2.fromOffset(150, 14)
+	landLbl.Position = UDim2.new(0.5, 0, 0, 35)
+	landLbl.Size = UDim2.fromOffset(140, 14)
 	landLbl.BackgroundTransparency = 1
 	landLbl.Text = ""
 	landLbl.TextColor3 = COLOR_SUCCESS
-	landLbl.TextSize = 10
-	landLbl.Font = Enum.Font.GothamBold
+	landLbl.TextSize = 9
+	landLbl.Font = Enum.Font.GothamMedium
 	landLbl.Parent = fPanel
 	landingStatusLabel = landLbl
 
-	-- Bottom row inside FlightTelemetry: Gear badge (left), Heat bar (center), Frame info (right)
+	-- Subtle Gear tag tucked cleanly above-left of flight bar (only when deployed or toggling)
 	local gearLbl = Instance.new("TextLabel")
 	gearLbl.Name = "GearStatus"
-	gearLbl.Position = UDim2.fromOffset(14, 56)
-	gearLbl.Size = UDim2.fromOffset(118, 22)
-	gearLbl.BackgroundColor3 = COLOR_BG_ALT
-	gearLbl.BackgroundTransparency = 0.2
-	gearLbl.Text = "GEAR DOWN [G]"
+	gearLbl.AnchorPoint = Vector2.new(0.5, 1)
+	gearLbl.Position = UDim2.new(0.5, 0, 0, -6)
+	gearLbl.Size = UDim2.fromOffset(96, 18)
+	gearLbl.BackgroundColor3 = COLOR_BG
+	gearLbl.BackgroundTransparency = 0.55
+	gearLbl.Text = "GEAR DOWN"
 	gearLbl.TextColor3 = COLOR_SUCCESS
-	gearLbl.TextSize = 10
+	gearLbl.TextSize = 9
 	gearLbl.Font = Enum.Font.GothamBold
 	gearLbl.Parent = fPanel
-	addCorner(gearLbl, 6)
-	gearStatusStroke = addStroke(gearLbl, COLOR_SUCCESS, 0.5, 1)
+	addCorner(gearLbl, 9)
+	gearStatusStroke = addStroke(gearLbl, COLOR_SUCCESS, 0.75, 1)
 	gearStatusLabel = gearLbl
 
-	-- Atmospheric Hull Heat Gauge
+	-- Context-sensitive Atmospheric Hull Heat Bar (hidden unless hull is actually heating up!)
 	local hCont = Instance.new("Frame")
 	hCont.Name = "HeatGauge"
-	hCont.AnchorPoint = Vector2.new(0.5, 0)
-	hCont.Position = UDim2.new(0.5, 0, 0, 56)
-	hCont.Size = UDim2.fromOffset(162, 22)
-	hCont.BackgroundColor3 = COLOR_BG_ALT
-	hCont.BackgroundTransparency = 0.22
+	hCont.AnchorPoint = Vector2.new(0.5, 1)
+	hCont.Position = UDim2.new(0.5, 0, 0, -28)
+	hCont.Size = UDim2.fromOffset(200, 20)
+	hCont.BackgroundColor3 = COLOR_BG
+	hCont.BackgroundTransparency = 0.32
+	hCont.Visible = false
 	hCont.Parent = fPanel
-	addCorner(hCont, 6)
-	addStroke(hCont, COLOR_PULSE, 0.68, 1)
+	addCorner(hCont, 10)
+	addStroke(hCont, COLOR_PULSE, 0.58, 1)
 	heatContainer = hCont
 
 	local hTrack = Instance.new("Frame")
-	hTrack.Position = UDim2.fromOffset(44, 7)
-	hTrack.Size = UDim2.new(1, -86, 0, 8)
+	hTrack.Position = UDim2.fromOffset(48, 6)
+	hTrack.Size = UDim2.new(1, -90, 0, 8)
 	hTrack.BackgroundColor3 = Color3.fromRGB(24, 30, 44)
 	hTrack.BorderSizePixel = 0
 	hTrack.Parent = hCont
@@ -1062,11 +1073,11 @@ local function buildUI(inputsFolder: Instance?)
 	heatFill = hFill
 
 	local hCap = Instance.new("TextLabel")
-	hCap.Position = UDim2.fromOffset(8, 0)
-	hCap.Size = UDim2.fromOffset(34, 22)
+	hCap.Position = UDim2.fromOffset(10, 0)
+	hCap.Size = UDim2.fromOffset(36, 20)
 	hCap.BackgroundTransparency = 1
 	hCap.Text = "HEAT"
-	hCap.TextColor3 = COLOR_MUTED
+	hCap.TextColor3 = COLOR_PULSE
 	hCap.TextSize = 9
 	hCap.Font = Enum.Font.GothamBold
 	hCap.TextXAlignment = Enum.TextXAlignment.Left
@@ -1075,70 +1086,43 @@ local function buildUI(inputsFolder: Instance?)
 	local hVal = Instance.new("TextLabel")
 	hVal.Name = "HeatValue"
 	hVal.AnchorPoint = Vector2.new(1, 0)
-	hVal.Position = UDim2.new(1, -6, 0, 0)
-	hVal.Size = UDim2.fromOffset(34, 22)
+	hVal.Position = UDim2.new(1, -8, 0, 0)
+	hVal.Size = UDim2.fromOffset(34, 20)
 	hVal.BackgroundTransparency = 1
 	hVal.Text = "0%"
 	hVal.TextColor3 = COLOR_MUTED
 	hVal.TextSize = 9
-	hVal.Font = Enum.Font.Code
+	hVal.Font = Enum.Font.GothamBold
 	hVal.TextXAlignment = Enum.TextXAlignment.Right
 	hVal.Parent = hCont
 	heatValueLabel = hVal
 
-	local fFrameLbl = Instance.new("TextLabel")
-	fFrameLbl.Name = "FlightFrameLabel"
-	fFrameLbl.AnchorPoint = Vector2.new(1, 0)
-	fFrameLbl.Position = UDim2.new(1, -14, 0, 56)
-	fFrameLbl.Size = UDim2.fromOffset(124, 22)
-	fFrameLbl.BackgroundTransparency = 1
-	fFrameLbl.Text = "ORB 86 u/s"
-	fFrameLbl.TextColor3 = COLOR_ACCENT
-	fFrameLbl.TextSize = 10
-	fFrameLbl.Font = Enum.Font.Code
-	fFrameLbl.TextXAlignment = Enum.TextXAlignment.Right
-	fFrameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	fFrameLbl.Parent = fPanel
-	flightFrameLabel = fFrameLbl
+	flightFrameLabel = nil
 
-	-- 5B. Compact Bottom-Left Solar System Orbital Mini-Radar (visible in flight)
+	-- 5B. Sleek Floating Circular Orbital Scope (bottom-left, visible in flight, zero outer box clutter)
 	local rPanel = Instance.new("Frame")
 	rPanel.Name = "OrbitalMiniRadar"
 	rPanel.AnchorPoint = Vector2.new(0, 1)
-	rPanel.Position = UDim2.new(0, 18, 1, -54)
-	rPanel.Size = UDim2.fromOffset(146, 166)
-	rPanel.BackgroundColor3 = COLOR_BG
-	rPanel.BackgroundTransparency = 0.24
+	rPanel.Position = UDim2.new(0, 22, 1, -50)
+	rPanel.Size = UDim2.fromOffset(124, 124)
+	rPanel.BackgroundTransparency = 1
 	rPanel.Visible = false
 	rPanel.ZIndex = 5
 	rPanel.Parent = gui
-	addCorner(rPanel, 12)
-	addStroke(rPanel, COLOR_ACCENT, 0.62, 1)
 	radarPanel = rPanel
-
-	local rTitle = Instance.new("TextLabel")
-	rTitle.Position = UDim2.fromOffset(8, 4)
-	rTitle.Size = UDim2.new(1, -16, 0, 16)
-	rTitle.BackgroundTransparency = 1
-	rTitle.Text = "SYS RADAR  •  G2V"
-	rTitle.TextColor3 = COLOR_ACCENT
-	rTitle.TextSize = 9
-	rTitle.Font = Enum.Font.Code
-	rTitle.TextXAlignment = Enum.TextXAlignment.Center
-	rTitle.Parent = rPanel
-	radarTitleLabel = rTitle
+	radarTitleLabel = nil
 
 	local rScope = Instance.new("Frame")
 	rScope.Name = "Scope"
-	rScope.AnchorPoint = Vector2.new(0.5, 0)
-	rScope.Position = UDim2.new(0.5, 0, 0, 24)
-	rScope.Size = UDim2.fromOffset(130, 130)
-	rScope.BackgroundColor3 = Color3.fromRGB(6, 10, 18)
-	rScope.BackgroundTransparency = 0.15
+	rScope.AnchorPoint = Vector2.new(0.5, 0.5)
+	rScope.Position = UDim2.fromScale(0.5, 0.5)
+	rScope.Size = UDim2.fromOffset(122, 122)
+	rScope.BackgroundColor3 = Color3.fromRGB(8, 12, 20)
+	rScope.BackgroundTransparency = 0.42
 	rScope.ClipsDescendants = true
 	rScope.Parent = rPanel
-	addCorner(rScope, 65)
-	addStroke(rScope, COLOR_ACCENT, 0.65, 1)
+	addCorner(rScope, 61)
+	addStroke(rScope, COLOR_TEXT, 0.84, 1)
 	radarScope = rScope
 
 	-- Subtle orbital range rings inside radar scope
@@ -1453,12 +1437,24 @@ function HUDController.Init(deps: { Inputs: Instance?, Remotes: any, PlanetRegis
 		end)
 	end
 
+	UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+		if gameProcessed then return end
+		if input.KeyCode == Enum.KeyCode.F3 then
+			showTelemetryStrip = not showTelemetryStrip
+			if starStripFrame then
+				starStripFrame.Visible = showTelemetryStrip
+			end
+		end
+	end)
+
 	RunService.RenderStepped:Connect(function()
 		updateWaypointsAndRadar()
 		local now = os.clock()
 		if now - lastStarRefresh >= 0.25 then
 			lastStarRefresh = now
-			refreshStarAndFrameHeader()
+			if showTelemetryStrip then
+				refreshStarAndFrameHeader()
+			end
 		end
 	end)
 end
@@ -1476,7 +1472,7 @@ function HUDController.UpdateProfile(data: any)
 	if unitsValueLabel then unitsValueLabel.Text = string.format("%d u", math.floor(profileState.Units)) end
 	if discoveriesValueLabel then
 		local total = countMapEntries(profileState.DiscoveredPlanets) + countMapEntries(profileState.DiscoveredPOIs)
-		discoveriesValueLabel.Text = string.format("SCANS: %d", total)
+		discoveriesValueLabel.Text = string.format("%d SCANS", total)
 	end
 end
 
@@ -1637,27 +1633,28 @@ function HUDController.UpdateFlightTelemetry(
 		end
 	end
 
-	-- Extra extended telemetry (gear, atmospheric hull heat, orbital frame)
+	-- Extra extended telemetry (gear & context-sensitive atmospheric hull heat)
 	local gearDown = if extra and extra.GearDeployed ~= nil then extra.GearDeployed else (shipState == "Landed")
 	if gearStatusLabel then
-		gearStatusLabel.Text = if gearDown then "GEAR DOWN [G]" else "GEAR UP [G]"
+		gearStatusLabel.Visible = gearDown or (shipState ~= "Flying")
+		gearStatusLabel.Text = if gearDown then "GEAR DOWN" else "GEAR UP"
 		gearStatusLabel.TextColor3 = if gearDown then COLOR_SUCCESS else COLOR_MUTED
 		if gearStatusStroke then
-			gearStatusStroke.Color = if gearDown then COLOR_SUCCESS else COLOR_ACCENT
-			gearStatusStroke.Transparency = if gearDown then 0.4 else 0.72
+			gearStatusStroke.Color = if gearDown then COLOR_SUCCESS else COLOR_TEXT
+			gearStatusStroke.Transparency = if gearDown then 0.68 else 0.85
 		end
 	end
 
 	local heat01 = math.clamp(if extra and type(extra.Heat01) == "number" then extra.Heat01 else 0, 0, 1)
+	if heatContainer then
+		heatContainer.Visible = heat01 > 0.02
+	end
 	if heatFill and heatValueLabel then
 		heatFill.Size = UDim2.fromScale(heat01, 1)
 		local hCol = if heat01 >= 0.72 then COLOR_DANGER elseif heat01 >= 0.35 then COLOR_PULSE elseif heat01 >= 0.1 then COLOR_GOLD else COLOR_ACCENT
 		heatFill.BackgroundColor3 = hCol
 		heatValueLabel.Text = string.format("%d%%", math.floor(heat01 * 100 + 0.5))
 		heatValueLabel.TextColor3 = if heat01 >= 0.35 then hCol else COLOR_MUTED
-	end
-	if heatContainer then
-		heatContainer.BackgroundTransparency = if heat01 > 0.05 then 0.14 else 0.35
 	end
 
 	if extra then

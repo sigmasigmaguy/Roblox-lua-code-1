@@ -452,11 +452,14 @@ function TestingModeController.SetTestingMode(enabled: boolean)
 	end
 
 	if modeBtn then
-		modeBtn.Text = if isTestingMode then "TESTING MODE [F2/F4]" else "GAME MODE [F2/F4]"
-		modeBtn.TextColor3 = if isTestingMode then COLOR_GOLD else COLOR_GREEN
+		modeBtn.Text = if isTestingMode then "DIRECTOR [F2]" else "F2"
+		modeBtn.Size = if isTestingMode then UDim2.fromOffset(124, 34) else UDim2.fromOffset(36, 34)
+		modeBtn.BackgroundTransparency = if isTestingMode then 0.2 else 0.56
+		modeBtn.TextColor3 = if isTestingMode then COLOR_GOLD else COLOR_MUTED
 	end
 	if modeStroke then
-		modeStroke.Color = if isTestingMode then COLOR_GOLD else COLOR_GREEN
+		modeStroke.Color = if isTestingMode then COLOR_GOLD else COLOR_TEXT
+		modeStroke.Transparency = if isTestingMode then 0.42 else 0.86
 	end
 	if inspectorDrawer then inspectorDrawer.Visible = isTestingMode end
 	if telemetryCard then telemetryCard.Visible = isTestingMode end
@@ -601,22 +604,22 @@ local function buildUI()
 	gui.DisplayOrder = 50
 	gui.Parent = playerGui
 
-	-- 1. Top-Right Mode Toggle Pill
+	-- 1. Subtle Top-Right Director Toggle Pill (unobtrusive in gameplay; expands when active)
 	local pill = Instance.new("TextButton")
 	pill.Name = "ModeToggleButton"
 	pill.AnchorPoint = Vector2.new(1, 0)
-	pill.Position = UDim2.new(1, -18, 0, 16)
-	pill.Size = UDim2.fromOffset(178, 34)
+	pill.Position = UDim2.new(1, -18, 0, 18)
+	pill.Size = UDim2.fromOffset(36, 34)
 	pill.BackgroundColor3 = COLOR_BG
-	pill.BackgroundTransparency = 0.16
-	pill.Text = "GAME MODE [F2/F4]"
-	pill.TextColor3 = COLOR_GREEN
+	pill.BackgroundTransparency = 0.56
+	pill.Text = "F2"
+	pill.TextColor3 = COLOR_MUTED
 	pill.TextSize = 11
 	pill.Font = Enum.Font.GothamBold
 	pill.AutoButtonColor = true
 	pill.Parent = gui
-	addCorner(pill, 9)
-	modeStroke = addStroke(pill, COLOR_GREEN, 0.35, 1.4)
+	addCorner(pill, 10)
+	modeStroke = addStroke(pill, COLOR_TEXT, 0.86, 1)
 	modeBtn = pill
 
 	pill.MouseButton1Click:Connect(function()
