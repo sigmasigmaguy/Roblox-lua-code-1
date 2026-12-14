@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "src/ReplicatedStorage/Client/PlanetQuadtreeRenderer.luau": {
-    "mtime": 1797282381.4891288,
-    "seen": 1797282394.6875677,
-    "ast_hash": "e59bb2916ea2e42d2ef4b43a604c329a",
+    "mtime": 1797283013.3398454,
+    "seen": 1797283024.8277652,
+    "ast_hash": "959f12c938186426a154ede8dcdb460a",
     "semantic_hash": ""
   },
   "src/ReplicatedStorage/Client/ReferenceFrameController.luau": {
@@ -258,9 +258,9 @@
     "semantic_hash": "4744daa59673500e0b9d7c809a985ac0"
   },
   "src/ReplicatedStorage/Client/GalaxyMapController.luau": {
-    "mtime": 1797282381.4754102,
-    "seen": 1797282394.6875439,
-    "ast_hash": "c08092a4bae656408bcdb623727cc978",
+    "mtime": 1797283013.348912,
+    "seen": 1797283024.8277342,
+    "ast_hash": "d0d86bd844c252ae6d507c1d2182b432",
     "semantic_hash": ""
   },
   "src/ReplicatedStorage/Client/WeatherController.luau": {

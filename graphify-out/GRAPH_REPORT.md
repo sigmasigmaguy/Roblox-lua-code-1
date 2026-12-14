@@ -1,7 +1,7 @@
 # Graph Report - space-game-test  (2026-12-14)
 
 ## Corpus Check
-- 45 files · ~193,380 words
+- 45 files · ~193,523 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 2 file(s) not represented in the graph (top: (none) 2)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `4f5d9b44`
+- Built from commit: `0523b899`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -50,22 +50,22 @@
 4. `buildUI()` - 12 edges
 5. `stepOptics()` - 11 edges
 6. `ShipService.HandleTakeoff()` - 10 edges
-7. `buildUI()` - 9 edges
-8. `SolarSystemService.RegenerateSystem()` - 9 edges
-9. `buildAllPOIs()` - 9 edges
-10. `AsteroidBeltRenderer.Init()` - 9 edges
+7. `SolarSystemService.RegenerateSystem()` - 9 edges
+8. `buildAllPOIs()` - 9 edges
+9. `AsteroidBeltRenderer.Init()` - 9 edges
+10. `buildUI()` - 9 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `smoothstep()` --calls--> `clamp01()`  [INFERRED]
-  src/ReplicatedStorage/Client/CloudRenderer.luau → src/ReplicatedStorage/Client/CelestialMeshFactory.luau
 - `computePOILocalCF()` --calls--> `SphericalPlanetMath.GetTangentBasis()`  [INFERRED]
   src/ServerScriptService/Services/SolarSystemService.luau → src/ReplicatedStorage/Shared/SphericalPlanetMath.luau
+- `smoothstep()` --calls--> `clamp01()`  [INFERRED]
+  src/ReplicatedStorage/Client/CloudRenderer.luau → src/ReplicatedStorage/Client/CelestialMeshFactory.luau
 - `buildPatchTexture()` --calls--> `clamp01()`  [INFERRED]
   src/ReplicatedStorage/Client/PlanetQuadtreeRenderer.luau → src/ReplicatedStorage/Client/CelestialMeshFactory.luau
 - `renderStep()` --calls--> `ScaledSpace.Place()`  [INFERRED]
   src/ReplicatedStorage/Client/PlanetQuadtreeRenderer.luau → src/ReplicatedStorage/Client/ScaledSpace.luau
-- `normalizeChromaticity()` --calls--> `clamp01()`  [INFERRED]
-  src/ReplicatedStorage/Client/StarRenderer.luau → src/ReplicatedStorage/Client/CelestialMeshFactory.luau
+- `syncWorldObjectsToOrbits()` --calls--> `PlanetRegistry.GetPlanet()`  [INFERRED]
+  src/ServerScriptService/Services/SolarSystemService.luau → src/ReplicatedStorage/Shared/PlanetRegistry.luau
 
 ## Import Cycles
 - None detected.

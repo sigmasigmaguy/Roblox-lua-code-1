@@ -77,10 +77,11 @@ local savedMouseBehavior: Enum.MouseBehavior? = nil
 local savedMouseIconEnabled: boolean? = nil
 
 -- Procedural Baked EditableImage Assets (pinned at module scope!)
-local CANVAS_W = 480
-local CANVAS_H = 270
+local CANVAS_W = 960
+local CANVAS_H = 540
 local galaxyCanvasEI: EditableImage? = nil
 local galaxyCanvasBuf: buffer? = nil
+local galaxyClearBuf: buffer? = nil
 local fieryPhotosphereEI: EditableImage? = nil
 local fieryCoronaEI: EditableImage? = nil
 local photosphereContent: Content? = nil
@@ -196,7 +197,16 @@ local function ensureBakedSprites()
 		end)
 		if ok and ei then
 			galaxyCanvasEI = ei
-			galaxyCanvasBuf = buffer.create(CANVAS_W * CANVAS_H * 4)
+			local byteLen = CANVAS_W * CANVAS_H * 4
+			galaxyCanvasBuf = buffer.create(byteLen)
+			local cBuf = buffer.create(byteLen)
+			for off = 0, byteLen - 4, 4 do
+				buffer.writeu8(cBuf, off, 3)
+				buffer.writeu8(cBuf, off + 1, 5)
+				buffer.writeu8(cBuf, off + 2, 11)
+				buffer.writeu8(cBuf, off + 3, 255)
+			end
+			galaxyClearBuf = cBuf
 		end
 	end
 
@@ -872,10 +882,14 @@ local function render30kStarfieldCanvas(
 	local h = CANVAS_H
 	local byteLen = w * h * 4
 
-	-- Clear to deep cosmic void (3, 5, 11, 255)
-	buffer.fill(buf, 0, 0, byteLen)
-	for off = 3, byteLen - 1, 4 do
-		buffer.writeu8(buf, off, 255)
+	-- Fast native C memcpy clear to deep cosmic void (3, 5, 11, 255)
+	if galaxyClearBuf then
+		buffer.copy(buf, 0, galaxyClearBuf, 0, byteLen)
+	else
+		buffer.fill(buf, 0, 0, byteLen)
+		for off = 3, byteLen - 1, 4 do
+			buffer.writeu8(buf, off, 255)
+		end
 	end
 
 	local cx = camPos.X
@@ -1037,11 +1051,13 @@ local function stepGalaxyRender(dt: number)
 	lastCamPos, lastRight, lastUp, lastForward = camPos, right, up, forward
 	lastCenterX, lastCenterY, lastFocal = centerX, centerY, focal
 
-	-- 1. Project all 30,000 stars into the live EditableImage background canvas
-	-- Full rate while dragging/zooming; throttle gentle idle orbit to ~20 Hz to save CPU
+	-- 1. Project all 30,000 stars into the crisp 960x540 EditableImage background canvas
+	-- Cap GPU buffer uploads (~22 Hz while dragging/zooming, ~8 Hz during gentle idle orbit)
+	-- while hero star orbs, reticles & hyper-routes animate at full frame rate on top!
 	local nowCanvas = os.clock()
 	local camMovingFast = isDragging or math.abs(targetZoom - camZoom) > 1.5 or (targetFocus - camFocus).Magnitude > 1.5
-	if camMovingFast or (nowCanvas - lastCanvasRedraw >= 0.05) then
+	local minInterval = if camMovingFast then 0.045 else 0.12
+	if (nowCanvas - lastCanvasRedraw) >= minInterval then
 		lastCanvasRedraw = nowCanvas
 		render30kStarfieldCanvas(g, camPos, right, up, forward, centerXNorm, centerYNorm, focalNorm)
 	end
@@ -1076,9 +1092,10 @@ local function stepGalaxyRender(dt: number)
 		starOrbCorona.ImageTransparency = 0.04 + (1 - orbPulse) * 0.14
 	end
 
-	-- 3. Project Hero Fiery Star Balls
+	-- 3. Project Hero Fiery Star Balls (3-tier distance LOD: far=canvas dot, mid=crisp image, close=full fiery detail)
 	local heroScreenX: { [number]: number } = {}
 	local heroScreenY: { [number]: number } = {}
+	local heroPhotoSz: { [number]: number } = {}
 	local heroVis: { [number]: boolean } = {}
 
 	local slotCount = math.min(#activeHeroIndices, MAX_HERO_SLOTS)
@@ -1105,13 +1122,11 @@ local function stepGalaxyRender(dt: number)
 					local matchesFilter = (filterIdx == 0) or (g.ClassIdx[idx] == filterIdx)
 
 					local sCol = Color3.new(g.ColR[idx], g.ColG[idx], g.ColB[idx])
-					-- Scale fiery ball size realistically with camera distance (huge fiery sun when zoomed in!)
-					local depthScale = math.clamp(210 / z, 0.25, 3.2)
+					-- Scale fiery ball size strictly with camera distance (selected/current stay same size as other stars when zooming out!)
+					local depthScale = math.clamp(210 / z, 0.14, 3.2)
 					local lumBoost = math.clamp(math.log10(math.max(g.Lum[idx], 0.02) + 1.0) * 0.28 + 0.85, 0.72, 1.55)
 					local baseSize = 18 * depthScale * lumBoost
-					if isSelected then baseSize = math.max(baseSize * 1.18, 20) end
-					if isCurrent then baseSize = math.max(baseSize, 18) end
-					if isHovered then baseSize *= 1.15 end
+					if isHovered then baseSize *= 1.08 end
 
 					-- Alive multi-harmonic fiery dimming & brightening per star (preserves cool spots inside sprite!)
 					local phase = (idx % 127) * 0.47
@@ -1123,8 +1138,9 @@ local function stepGalaxyRender(dt: number)
 					local brightTint = sCol:Lerp(Color3.new(1, 1, 1), 0.16 + 0.10 * (aliveWave * 0.5 + 0.5))
 					local coronaTint = sCol:Lerp(Color3.new(1, 0.96, 0.88), 0.22 + 0.12 * (aliveWave * 0.5 + 0.5))
 
-					local photoSz = math.clamp(math.floor(baseSize * bodyPulse + 0.5), 8, 82)
-					local coronaSz = math.clamp(math.floor(photoSz * 3.05 * corPulse), 22, 224)
+					local photoSz = math.clamp(math.floor(baseSize * bodyPulse + 0.5), 4, 82)
+					heroPhotoSz[idx] = photoSz
+					local coronaSz = math.clamp(math.floor(photoSz * 3.05 * corPulse), 12, 224)
 
 					slot.Container.Visible = true
 					slot.Container.Position = UDim2.fromOffset(sx, sy)
@@ -1232,12 +1248,13 @@ local function stepGalaxyRender(dt: number)
 		end
 	end
 
-	-- 6. Selected Star Target Reticle
+	-- 6. Selected Star Target Reticle (scales proportionally with star screen size when zooming out!)
 	if selectedReticle then
 		if heroVis[selectedStarIndex] then
 			local selNode = GalaxyGenerator.GetStarNode(selectedStarIndex, planetRegistry)
-			local pulse = 1 + math.sin(tNow * 4.2) * 0.07
-			local sz = math.floor(66 * pulse)
+			local pulse = 1 + math.sin(tNow * 4.2) * 0.06
+			local selPhoto = heroPhotoSz[selectedStarIndex] or 16
+			local sz = math.floor(math.clamp(selPhoto * 2.1, 18, 68) * pulse)
 			selectedReticle.Visible = true
 			selectedReticle.Position = UDim2.fromOffset(heroScreenX[selectedStarIndex], heroScreenY[selectedStarIndex])
 			selectedReticle.Size = UDim2.fromOffset(sz, sz)

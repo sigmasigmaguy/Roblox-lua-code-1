@@ -24,7 +24,7 @@ local SEGS = 12
 -- ~120 vertices instead of ~225. Mesh vertices are the scarce shared memory, and these tiles were
 -- two thirds of all tiles, so the same budget now covers far more ground (their textures carry the detail).
 local SEGS_COARSE = 8
-local SEGS_COARSE_DEPTH = 4
+local SEGS_COARSE_DEPTH = 5 -- Tier 1 mid-range tiles stay lightweight 9x9 LOD meshes; Tier 2 close tiles use full 13x13!
 local function segsFor(node: any): number
 	return if (node.Depth or 99) <= SEGS_COARSE_DEPTH then SEGS_COARSE else SEGS
 end
@@ -53,9 +53,11 @@ local PATCH_TEX_UPGRADE = 1.35 -- re-bake a shown tile's texture once it wants t
 local texTexels = 0 -- texels held by all tile textures
 local lastTexScan = 0
 local quadCamAlt = math.huge -- camera height above the active quadtree body's radius
--- The tiles (sharp, screen-sized textures, real relief) are used up to this many radii up; above it
--- the whole planet is one globe mesh with a 1024x512 map (was 0.75 radii).
-local QUAD_MAX_ALT_R = 1.6
+-- 3-Tier Distance LOD:
+--   Tier 0 (Far > 0.95R): Single crisp 1024x512 globe image (zero quadtree meshes allocated)
+--   Tier 1 (Approach 0.25R..0.95R): Lightweight 9x9 LOD quadtree meshes + fast base textures
+--   Tier 2 (Close < 0.25R): Full 13x13 meshes + high-res progressive textures (up to 512px) on closest tiles!
+local QUAD_MAX_ALT_R = 0.95
 -- Shared per-frame budgets for all streaming workers. The old per-worker checks ran once per texture
 -- row / per 4 bake rows, so several workers overshot together (~35 ms of a frame while descending).
 -- Precise shared budgets give the same streaming throughput per second at a much higher frame rate.
