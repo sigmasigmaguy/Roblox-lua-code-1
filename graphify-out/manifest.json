@@ -268,5 +268,71 @@
     "seen": 1797282394.6876185,
     "ast_hash": "ae0c31faf07ae01f04391ec67ede2864",
     "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/ClimateEffectsController.luau": {
+    "mtime": 1797315425.952252,
+    "seen": 1797315442.7378886,
+    "ast_hash": "6cef6fcf20d3130a0c6238135f0cd03e",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/CloudSunShafts.luau": {
+    "mtime": 1797315425.977929,
+    "seen": 1797315442.7378974,
+    "ast_hash": "e006c81501e2aca37d84c05f62764c01",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/GalacticSkyBaker.luau": {
+    "mtime": 1797315426.000557,
+    "seen": 1797315442.7379055,
+    "ast_hash": "4620af00ed764c8ad4f670a9c4ad668a",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/RingParticleField.luau": {
+    "mtime": 1797315426.0192533,
+    "seen": 1797315442.737939,
+    "ast_hash": "bb08ee8bb676fb053791c19e6846eaa3",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Client/ShipDownwash.luau": {
+    "mtime": 1797315426.0478978,
+    "seen": 1797315442.737951,
+    "ast_hash": "770e29b1861e5b0cda9ccef269ccf468",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Shared/GalaxyGenerator.luau": {
+    "mtime": 1797315426.0808597,
+    "seen": 1797315442.7379992,
+    "ast_hash": "a8abde58f88a6113a6c7aa8f8fb70f18",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Shared/PlanetClimate.luau": {
+    "mtime": 1797315426.1115766,
+    "seen": 1797315442.7380068,
+    "ast_hash": "116cb834335b48b6bf6cdfaf9b1e9c2c",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Shared/PlanetPhysics.luau": {
+    "mtime": 1797315426.134663,
+    "seen": 1797315442.738009,
+    "ast_hash": "ff759a87fe66fa07c460ecdb811692ba",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Shared/PlanetWind.luau": {
+    "mtime": 1797315426.200159,
+    "seen": 1797315442.7380164,
+    "ast_hash": "182ff30fc63ccaedd6a37e09e4aeb42e",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Shared/RingPhysics.luau": {
+    "mtime": 1797315422.4457102,
+    "seen": 1797315442.7380226,
+    "ast_hash": "6fc650da2e72088072cf825fdbf85077",
+    "semantic_hash": ""
+  },
+  "src/ReplicatedStorage/Shared/WeatherSystem.luau": {
+    "mtime": 1797315426.2318316,
+    "seen": 1797315442.7380419,
+    "ast_hash": "2cb457f9fa4a0eb52683820f20d3442b",
+    "semantic_hash": ""
   }
 }
